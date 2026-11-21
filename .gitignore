@@ -1,0 +1,11 @@
+node_modules/
+data/
+out/
+profile/
+.profile*/
+config.json
+.env
+.env.*
+!.env.example
+
+.history/

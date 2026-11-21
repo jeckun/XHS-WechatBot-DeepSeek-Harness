@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+// 命令行入口：enqueue / list / stats / recover
+// 用法：node src/cli.mjs <command> [...]
+import { loadConfig } from "./config.mjs";
+import { createLogger } from "./log.mjs";
+import { openQueue, STATUS } from "./queue.mjs";
+import { extractUrl, extractKey, isXhsUrl } from "./links.mjs";
+import { loadCatalog, upsertItem, setCategory, pendingItems } from "./catalog.mjs";
+import { classify } from "./classify.mjs";
+import { join } from "node:path";
+
+const cfg = loadConfig();
+const log = createLogger(join(cfg.dataDir, "logs"));
+const q = openQueue(join(cfg.dataDir, "queue.db"));
+
+const [, , cmd, ...args] = process.argv;
+
+function fmt(t) {
+  return [
+    String(t.id).padStart(3),
+    t.status.padEnd(12),
+    (t.title || "-").slice(0, 30).padEnd(32),
+    (t.error_kind || "").padEnd(9),
+    t.attempts,
+    t.created_at.slice(11, 19),
+    (t.url || "").slice(0, 50),
+  ].join(" ");
+}
+
+switch (cmd) {
+  case "enqueue": {
+    const raw = args.join(" ");
+    const url = extractUrl(raw) || (isXhsUrl(raw) ? raw : null);
+    if (!url) {
+      log.error("enqueue.invalid", { raw });
+      process.exit(1);
+    }
+    const key = extractKey(url);
+    const r = q.enqueue({ noteId: key, url, rawText: raw });
+    log.info(r.duplicate ? "enqueue.duplicate" : "enqueue.ok", { id: r.id, key, url });
+    break;
+  }
+
+  case "list": {
+    const rows = q.db.prepare("SELECT * FROM tasks ORDER BY id ASC").all();
+    if (!rows.length) {
+      console.log("(队列为空)");
+      break;
+    }
+    console.log("id  status       title                            err       try  time      url");
+    for (const r of rows) console.log(fmt(r));
+    console.log(`\n共 ${rows.length} 条`);
+    break;
+  }
+
+  case "stats": {
+    console.log(JSON.stringify(q.countByStatus(), null, 1));
+    console.log("pending:", q.pendingCount());
+    break;
+  }
+
+  case "report": {
+    // 用户只看：完成多少、失败多少、失败原因
+    const done = q.db.prepare("SELECT COUNT(*) n FROM tasks WHERE status='done'").get();
+    const failed = q.db
+      .prepare("SELECT * FROM tasks WHERE status='failed' ORDER BY id ASC")
+      .all();
+    console.log(`完成 ${Number(done.n)} 条`);
+    console.log(`失败 ${failed.length} 条`);
+    for (const r of failed) {
+      console.log(`  #${r.id} [${r.error_kind || "-"}] ${r.error_msg || "(无原因)"}`);
+    }
+    console.log(`待处理 ${q.pendingCount()} 条`);
+    break;
+  }
+
+  case "requeue": {
+    // 用法：requeue <id...> | requeue deferred|failed|all
+    // 服务下一轮心跳会自动开工（无需重启）
+    const keyword = args[0];
+    const groups = { deferred: ["deferred"], failed: ["failed"], all: ["deferred", "failed", "needs_login"] };
+
+    if (keyword && groups[keyword]) {
+      let total = 0;
+      for (const st of groups[keyword]) total += q.requeueByStatus(st);
+      // 立即唤醒（避免被批间冷却挡住）
+      console.log(`已把 ${total} 条（${keyword}）放回队列，服务会在下一轮心跳开工`);
+      break;
+    }
+
+    const ids = args.map(Number).filter(Boolean);
+    if (!ids.length) {
+      const rows = q.db
+        .prepare("SELECT * FROM tasks WHERE status IN ('deferred','failed','retry','needs_login') ORDER BY id")
+        .all();
+      if (!rows.length) { console.log("(没有可重跑的条目)"); break; }
+      for (const r of rows) console.log(`#${r.id} ${r.status} ${r.error_msg || ""} ${r.url}`);
+      console.log("\n用法: node src/cli.mjs requeue <id...> 或 requeue deferred|failed|all");
+      break;
+    }
+    for (const id of ids) q.requeueById(id);
+    console.log(`已把 ${ids.length} 条放回队列`);
+    break;
+  }
+
+  case "daily": {
+    // 按自然日统计：完成/顺延/失败，以及首次撞配额的时间
+    const rows = q.db
+      .prepare("SELECT id,status,updated_at FROM tasks WHERE status IN ('done','deferred','failed')")
+      .all();
+    const local = (iso) => new Date(iso).toLocaleDateString("en-CA");
+    const hm = (iso) => new Date(iso).toLocaleTimeString("zh-CN", { hour12: false });
+    const days = new Map();
+    for (const r of rows) {
+      const d = local(r.updated_at);
+      if (!days.has(d)) days.set(d, { done: 0, deferred: 0, failed: 0, firstDone: null, lastDone: null, firstQuota: null });
+      const v = days.get(d);
+      v[r.status]++;
+      if (r.status === "done") {
+        if (!v.firstDone || r.updated_at < v.firstDone) v.firstDone = r.updated_at;
+        if (!v.lastDone || r.updated_at > v.lastDone) v.lastDone = r.updated_at;
+      }
+      if (r.status === "deferred" && (!v.firstQuota || r.updated_at < v.firstQuota)) v.firstQuota = r.updated_at;
+    }
+    console.log("日期        完成  顺延  失败  首条完成   末条完成   首次撞配额");
+    for (const d of [...days.keys()].sort()) {
+      const v = days.get(d);
+      console.log(
+        `${d}  ${String(v.done).padStart(4)}  ${String(v.deferred).padStart(4)}  ${String(v.failed).padStart(4)}  ` +
+        `${v.firstDone ? hm(v.firstDone) : "   -    "}   ${v.lastDone ? hm(v.lastDone) : "   -    "}   ${v.firstQuota ? hm(v.firstQuota) : "-"}`,
+      );
+    }
+    break;
+  }
+
+  case "prune": {
+    // 清理垃圾记录：ignored（无链接的消息，不产生文稿，留着只会污染计数）
+    const ignored = q.db.prepare("SELECT COUNT(*) n FROM tasks WHERE status='ignored'").get();
+    const n = Number(ignored.n);
+    q.db.prepare("DELETE FROM tasks WHERE status='ignored'").run();
+    log.info("prune.ignored", { removed: n });
+    console.log(`已清理 ignored 记录 ${n} 条`);
+    break;
+  }
+
+  case "catalog": {
+    const cat = loadCatalog(cfg);
+    if (!cat.items.length) { console.log("(清单为空)"); break; }
+    for (const it of cat.items) {
+      const c = it.category || "（待分类）";
+      console.log(`${it.title} | ${it.date} | ${it.chars}字 | ${c}`);
+    }
+    const pend = cat.items.filter((i) => !i.category).length;
+    console.log(`\n共 ${cat.items.length} 条，待分类 ${pend} 条`);
+    break;
+  }
+
+  case "classify-all": {
+    // 规则调整后重算全部分类
+    const { readFileSync } = await import("node:fs");
+    const cat = loadCatalog(cfg);
+    let n = 0;
+    for (const it of cat.items) {
+      let body = "";
+      try {
+        body = readFileSync(join(cfg.outDir, it.file), "utf8").split(/^---\s*$/m).slice(1).join("---");
+      } catch {}
+      const category = classify({ title: it.title, text: body });
+      if (category !== it.category) {
+        setCategory(cfg, it.id, category);
+        console.log(`${it.title} | ${it.category || "-"} → ${category}`);
+        n++;
+      }
+    }
+    console.log(`\n共更新 ${n} 条`);
+    break;
+  }
+
+  case "classify-pending": {
+    // 补齐历史漏分类（老版本采集的文稿没有分类）
+    const { readFileSync } = await import("node:fs");
+    const pend = pendingItems(cfg);
+    if (!pend.length) { console.log("(没有待分类条目)"); break; }
+    let n = 0;
+    for (const it of pend) {
+      let body = "";
+      try {
+        body = readFileSync(join(cfg.outDir, it.file), "utf8").split(/^---\s*$/m).slice(1).join("---");
+      } catch {}
+      const category = classify({ title: it.title, text: body });
+      setCategory(cfg, it.id, category);
+      console.log(`${it.title} → ${category}`);
+      n++;
+    }
+    console.log(`\n已自动分类 ${n} 条`);
+    break;
+  }
+
+  case "catalog-pending": {
+    const pend = pendingItems(cfg);
+    if (!pend.length) { console.log("(没有待分类条目)"); break; }
+    for (const it of pend) console.log(`${it.id}`);
+    break;
+  }
+
+  case "catalog-set": {
+    const [key, ...rest] = args;
+    const category = rest.join(" ");
+    if (!key || !category) { console.log("用法: node src/cli.mjs catalog-set <id或标题> <分类>"); process.exit(1); }
+    const hit = setCategory(cfg, key, category);
+    console.log(hit ? `已分类：${hit.title} → ${hit.category}` : "没找到该条目");
+    break;
+  }
+
+  case "catalog-build": {
+    const files = q.db.prepare("SELECT 1").get() && null; // 占位，保持结构一致
+    const { readdirSync, readFileSync } = await import("node:fs");
+    let n = 0;
+    for (const f of readdirSync(cfg.outDir)) {
+      if (!f.endsWith(".md") || f === "answer.md") continue;
+      const raw = readFileSync(join(cfg.outDir, f), "utf8");
+      const m = raw.match(/抓取：(\S+)/);
+      const title = f.replace(/\.md$/, "");
+      const body = raw.split(/^---\s*$/m).slice(1).join("---");
+      upsertItem(cfg, {
+        title,
+        file: f,
+        date: m ? new Date(m[1]).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
+        chars: body.replace(/\s/g, "").length,
+      });
+      n++;
+    }
+    console.log(`已从 out/ 重建 ${n} 条清单条目`);
+    break;
+  }
+
+
+  case "handoff": {
+    const rows = q.listHandoff("new");
+    if (!rows.length) { console.log("(没有待转交消息)"); break; }
+    for (const r of rows) {
+      console.log(`#${r.id}  ${r.created_at.slice(11, 19)}`);
+      console.log(r.raw_text);
+      console.log("---");
+    }
+    console.log(`\n共 ${rows.length} 条待转交`);
+    break;
+  }
+
+  case "handoff-done": {
+    const ids = args.map(Number).filter(Boolean);
+    if (!ids.length) { console.log("用法: node src/cli.mjs handoff-done <id...>"); process.exit(1); }
+    for (const id of ids) q.markHandoff(id, "handled");
+    console.log(`已标记 ${ids.length} 条为已处理`);
+    break;
+  }
+
+  case "recover": {
+    const n = q.recoverStuck();
+    log.info("recover", { rolledBack: n });
+    break;
+  }
+
+  case "next": {
+    const mode = args[0] || "oldest";
+    const t = mode === "newest" ? q.nextNewest() : q.nextOldest();
+    console.log(t ? fmt(t) : "(无待处理任务)");
+    break;
+  }
+
+  default:
+    console.log(`用法:
+  node src/cli.mjs enqueue <文本或URL>
+  node src/cli.mjs list
+  node src/cli.mjs stats
+  node src/cli.mjs next [newest|oldest]
+  node src/cli.mjs recover`);
+    process.exit(cmd ? 1 : 0);
+}
+
+q.close();

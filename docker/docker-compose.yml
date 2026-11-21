@@ -1,0 +1,27 @@
+services:
+  xhs-dian:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: xhs-dian:1.40
+    container_name: xhs-dian
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # 登录态（最关键，别删；删了就要重新扫码）
+      - ../profile:/app/profile
+      # 队列与日志
+      - ../data:/app/data
+      # 文案输出
+      - ../out:/app/out
+      # 只读挂载 DSH 的 clawbot 状态，用于发微信通知
+      - ${USERPROFILE}/.dsh:/root/.dsh:ro
+    environment:
+      XHS_PROFILE_DIR: /app/profile
+      XHS_CHROME_EXEC: /usr/bin/chromium-browser
+      XHS_HTTP_PORT: "8080"
+      # 想要发微信通知设为 1；通知依赖 DSH 的 context_token
+      XHS_NOTIFY: "1"
+      XHS_PUBLIC_URL: "http://192.168.3.5:8080"
+    shm_size: 1gb

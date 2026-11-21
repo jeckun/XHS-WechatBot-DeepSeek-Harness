@@ -1,0 +1,19 @@
+FROM docker.1panel.live/zenika/alpine-chrome:with-playwright
+
+USER root
+
+# Alpine 源换阿里云，补 Xvfb（headed 运行必须有虚拟屏）
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories \
+ && apk add --no-cache xvfb tini \
+ && rm -rf /var/cache/apk/*
+
+# 驱动：走 npmmirror
+RUN mkdir -p /pf && cd /pf \
+ && npm config set registry https://registry.npmmirror.com \
+ && npm install playwright-core@1.65.1 --no-fund --no-audit
+
+WORKDIR /pf
+ENV DISPLAY=:99
+
+ENTRYPOINT ["/sbin/tini", "--"]
+CMD ["sleep", "infinity"]
