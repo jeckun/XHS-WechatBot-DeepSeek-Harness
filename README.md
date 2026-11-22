@@ -13,10 +13,12 @@
 ## 功能
 
 - **链接采集**：向 Bot 发送小红书链接，自动排队、去重并生成口播文稿。
-- **本地归档**：文稿以 Markdown 保存，同时维护结构化清单和分类。
-- **微信阅读**：查看清单、分类筛选、翻页，回复编号阅读全文。
-- **任务管理**：查看队列状态；遇到登录失效、配额不足等情况时提示或顺延。
-- **后续规划**：在现有清单和分类浏览的基础上，继续完善查询能力，构建个人知识库。
+- **本地归档**：文稿以 Markdown 保存，同时维护结构化清单；采集完成即按内容自动分类。
+- **全文检索**：发送 `Q 选品` 之类口令，按正文内容检索文稿。关键词与语义双路召回，向量模型在宿主机本地运行，检索不联网。
+- **微信阅读**：查看清单、分类筛选、翻页，回复编号阅读全文；长文按段落分段推送，用「接着看」续读。
+- **队列控制**：随时发「暂停」/「继续」启停采集，发「队列」查看新增与顺延合并后的执行顺序。
+- **过程可见**：容器内浏览器画面可通过网页版 VNC 实时查看，便于观察采集卡在哪一步。
+- **后续规划**：在现有清单、分类和检索的基础上，继续完善个人知识库（如相关推荐、问答式检索）。
 
 ## 工作原理
 
@@ -27,10 +29,13 @@
            XHS-WechatBot-DeepSeek Harness
               排队 → 小红书点点 → 文稿归档
                          │
-                         └→ 微信通知、清单与阅读
+                         ├→ 微信通知、清单与阅读
+                         └→ 检索：容器内发问 → 宿主机本地向量服务（可选）
 ```
 
 微信消息通过腾讯 iLink 和 DSH ClawBot 插件接入；XHS-WechatBot-DeepSeek Harness 只读取插件的消息日志和通知所需状态，不自行轮询 iLink，也不写入 DSH 数据，避免争抢消息游标。小红书文稿通过浏览器操作「点点」生成，并非直接调用文稿 API。
+
+检索的向量模型和索引放在**宿主机**（`host-tools/`），容器只负责发问与排版；模型与向量都不进镜像，检索过程不访问外网。
 
 项目采用腾讯原生消息通道，不依赖微信客户端的逆向或模拟操作。使用时仍需遵守微信、小红书及相关内容的使用规则；请仅在有权使用的范围内采集和使用文稿。
 
@@ -53,6 +58,13 @@ node src/service.mjs
 
 启动后，在微信中给 Bot 发送**文字形式**的小红书链接。首次处理需要登录时，打开日志中的扫码页，用小红书扫码登录。直接转发卡片目前不支持，请复制链接后粘贴。
 
+本机运行时，检索服务地址要指向 `http://127.0.0.1:7788`（容器里才用 `host.docker.internal`）：
+
+```powershell
+$env:XHS_SEARCH_URL = "http://127.0.0.1:7788"
+node src/service.mjs
+```
+
 ### Docker 运行
 
 需要 Docker Desktop、Docker Compose 和 Node.js/npm。当前 Compose 配置以 Windows 宿主机为例：
@@ -68,6 +80,60 @@ docker compose up --build
 
 发送链接后，如需登录，打开 `http://<宿主机IP>:8080/qr` 扫码。保持 `profile`、`data` 和 `out` 的目录挂载，以保留登录态、队列和文稿。停止时使用 `Ctrl+C` 或 `docker compose stop`，避免强制终止浏览器。
 
+容器内浏览器跑在虚拟屏上，默认把画面投成网页：`http://<宿主机IP>:6080/vnc.html?autoconnect=1&resize=scale`。看画面用于排查采集流程，不要手动点击页面元素，否则会打断脚本操作。不需要时把 Compose 里的 `XHS_VNC` 设为 `0`。
+
+Compose 已声明两个与检索相关的配置：`extra_hosts`（让容器用 `host.docker.internal` 找到宿主机）和 `XHS_SEARCH_URL`（默认 `http://host.docker.internal:7788`）。检索服务可不启动，此时会降级为纯关键词检索。
+
+### 检索服务（宿主机，本地向量）
+
+语义检索的模型与索引在宿主机运行，容器通过 HTTP 调用，检索不访问外网、也不产生调用费用。
+
+1. 安装依赖（与主项目分开，不进镜像）：
+
+```powershell
+cd host-tools
+npm install
+```
+
+2. 准备本地模型 `bge-small-zh-v1.5`，放到 `host-tools/models/bge-small-zh-v1.5/`，需要以下文件：
+
+```text
+config.json
+tokenizer.json
+tokenizer_config.json
+special_tokens_map.json
+vocab.txt
+onnx/model_quantized.onnx   # 约 23MB
+```
+
+可从 Hugging Face 的 `Xenova/bge-small-zh-v1.5` 仓库下载（`resolve/main/<文件名>`）。网络可达时也可以直接用 PowerShell 拉取：
+
+```powershell
+$base = "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main"
+$dst  = "host-tools/models/bge-small-zh-v1.5"
+New-Item -ItemType Directory -Force -Path "$dst\onnx" | Out-Null
+foreach ($f in "config.json","tokenizer.json","tokenizer_config.json","special_tokens_map.json","vocab.txt","onnx/model_quantized.onnx") {
+  Invoke-WebRequest "$base/$f" -OutFile (Join-Path $dst ($f -replace "/","\")) -UseBasicParsing
+}
+```
+
+文件放好后，服务只读本地模型，不再联网；`host-tools/models/` 已在 `.gitignore` 中。
+
+3. 启动检索服务：
+
+```powershell
+node host-tools/searchd.mjs          # 默认监听 127.0.0.1:7788
+node src/cli.mjs search-index        # 手动触发一次全量重建（可选）
+node src/cli.mjs search 选品         # 命令行试检索
+```
+
+服务启动后会扫描 `out/` 建立索引，之后每 20 秒增量扫描一次，新增文稿自动入库。健康检查：`http://127.0.0.1:7788/health`。
+
+4. 开机自启（可选，二选一）：
+
+- 启动文件夹放一个 `xhs-dian-searchd.vbs`，内容指向 `host-tools/start-searchd.ps1`（脚本自带防重复启动）；
+- 或用计划任务：`schtasks /Create /SC ONLOGON /TN "xhs-dian-searchd" /TR "powershell -NoProfile -ExecutionPolicy Bypass -File <项目路径>\host-tools\start-searchd.ps1" /F`（需要管理员权限）。
+
 ## 微信指令
 
 | 发送内容 | 作用 |
@@ -76,11 +142,16 @@ docker compose up --build
 | `清单` 或 `列表` | 查看文稿清单 |
 | `全部分类` | 查看分类及编号 |
 | 分类编号，如 `G1` | 查看指定分类 |
-| `下一页` / `上一页` | 翻页 |
-| 文稿编号，如 `3` | 阅读对应文稿 |
-| `继续` | 继续阅读长文 |
+| `下一页` / `上一页` | 翻页（清单和搜索结果都适用） |
+| 文稿编号，如 `3` | 阅读对应文稿（刚搜索过时按搜索结果编号） |
+| `接着看` | 继续阅读长文（未读完时可用，游标会保存） |
+| `Q 选品` / `搜索 选品` | 全文检索：关键词 + 语义，结果按清单版式分页显示 |
+| `队列` | 查看队列：新增与顺延合并，按执行顺序排列 |
+| `暂停` / `继续` | 暂停采集 / 恢复采集队列 |
 | `状态` | 查看队列状态 |
 | `帮助` | 查看指令说明 |
+
+注意：「继续」用于**恢复采集队列**；长文续读请用「接着看」。发任意其它指令会结束当前阅读。
 
 ## 配置与管理
 
@@ -97,28 +168,41 @@ docker compose up --build
 | `XHS_PUBLIC_URL` | 扫码页对外地址，不含 `/qr` |
 | `XHS_NOTIFY` | `1` 开启主动通知，`0` 关闭 |
 | `XHS_FROM_START` | 设为 `1` 时首次从头读取消息日志；默认从末尾开始 |
+| `XHS_WINDOW_POS` | 浏览器窗口位置，默认 `0,0`（VNC 可见）；设为 `-32000,-32000` 可隐藏 |
+| `XHS_VNC` | 容器内设为 `1` 开启网页版 VNC，`0` 关闭 |
+| `XHS_SEARCH_URL` | 检索服务地址，容器默认 `http://host.docker.internal:7788` |
 
 常用命令：
 
 ```powershell
 node src/cli.mjs list                    # 查看队列
 node src/cli.mjs stats                   # 统计各状态
+node src/cli.mjs report                  # 完成/失败/待处理（失败带原因）
+node src/cli.mjs search "选品"           # 命令行试检索（需检索服务在跑）
+node src/cli.mjs search-index            # 触发一次全量重建索引
+node src/cli.mjs pause                   # 暂停采集队列
+node src/cli.mjs resume                  # 恢复采集队列
+node src/cli.mjs requeue deferred        # 把顺延任务放回队列
 node src/cli.mjs catalog                 # 查看文稿清单
+node src/cli.mjs classify-all            # 重新自动分类全部文稿
 node src/cli.mjs enqueue "<小红书链接>"  # 手动入队
-node src/cli.mjs requeue                 # 查看可重新入队的任务
 ```
 
 服务默认每 5 秒检查新消息，每批最多处理 5 条，批内和批间有随机等待；队列为空时不启动浏览器。主动通知默认在 22:00–08:00 静默。
 
+「新增」任务跑完后，顺延任务会自动接进队列继续执行；只有确实配额用尽时才退避 30 分钟（`quotaBackoffMin`），避免空转。
+
 ## 数据与注意事项
 
 - `out/`：Markdown 文稿及 `catalog.json` 清单。
-- `data/`：SQLite 队列、日志和阅读状态。
+- `data/`：SQLite 队列 `queue.db`、检索索引 `search.db`、日志、暂停开关 `paused.json` 和阅读状态 `reader.json`。
+- `host-tools/`：宿主机侧的检索服务与本地模型（`models/`，约 23MB），**不打进容器镜像**，也不应提交到仓库。
 - `profile/`：小红书浏览器登录态。请妥善保管，删除后需要重新登录。
-- ClawBot 消息日志可能包含微信消息原文，DSH 状态和浏览器 profile 可能包含凭证。请限制文件及扫码页的访问范围，不要公开或提交这些数据。
+- ClawBot 消息日志可能包含微信消息原文，DSH 状态和浏览器 profile 可能包含凭证。请限制文件及扫码页、VNC 页面的访问范围，不要公开或提交这些数据。
 - `.gitignore` 排除了数据、文稿、浏览器登录态和本地配置；发布前仍应检查待提交文件。已被 Git 跟踪的文件不会因新增忽略规则而自动移除。
 - 生成结果由小红书「点点」提供，可能存在遗漏或错误；建议对照原视频核验。项目不下载视频或图片。
 - 小红书页面改版、登录失效或账号配额限制都可能影响采集；插件补丁被覆盖时也会导致无法接收消息。
+- 检索索引与文稿内容一致：文稿被删除后，索引会在下一次扫描时保持旧数据，需手动重建（`search-index`）或删除 `data/search.db` 后重启检索服务。
 
 ## 故障排查
 
@@ -128,6 +212,13 @@ node src/cli.mjs requeue                 # 查看可重新入队的任务
 | 收不到微信通知 | 在微信中再给 Bot 发一条消息，刷新会话；同时检查 `XHS_NOTIFY` 和静默时段 |
 | 登录后仍需重复扫码 | 确认 `profile/` 已持久化，并优雅停止服务 |
 | 出现网络风险提示 `300012` | 使用有界面浏览器；Docker 内通过 Xvfb 运行，避免使用 headless |
-| 提示点点配额用完 | 任务会顺延，配额恢复后再处理 |
+| 提示点点配额用完 | 任务会顺延；「新增」跑完后会自动接上顺延任务。若确认没用到配额，查看日志里的 `worker.quota_evidence` 命中句 |
+| `Q 关键词` 报"关键词降级结果" | 检索服务没启动：`node host-tools/searchd.mjs`，并检查 `http://127.0.0.1:7788/health` |
+| 搜索有结果但排序怪 | 先 `node src/cli.mjs search-index` 重建索引；新文稿入库有 20 秒延迟 |
+| 发「暂停」后还在跑 | 正在处理的那条会收尾才停；要立刻停用 `docker compose stop`（会中断当前任务） |
+| 长文没有续读 | 「继续」现在是恢复采集，长文续读用「接着看」；游标存在 `data/reader.json` |
+| 采集卡住想看现场 | 打开 `http://<宿主机IP>:6080/vnc.html`；只在旁观，别操作页面 |
+
+排查采集失败时优先看 `data/logs/run-YYYY-MM-DD.log` 里的事件：`worker.sent` 的 `how`（button/enter）、`worker.quota_evidence`、`worker.timeout_evidence`、`task.failed` 的 `msg`。
 
 更多实现记录见 [docs/PLAN.md](docs/PLAN.md)、[docs/SPEC.md](docs/SPEC.md) 和 [docs/FINDINGS.md](docs/FINDINGS.md)；这些文档可能包含历史设计，以当前实现和本 README 为准。

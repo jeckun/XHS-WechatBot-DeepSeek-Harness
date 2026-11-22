@@ -13,11 +13,12 @@ import { createTail } from "./tail.mjs";
 import { extractUrl, extractKey, isXhsUrl } from "./links.mjs";
 import { launchBrowser, closeBrowser } from "./browser.mjs";
 import { ensureLogin } from "./auth.mjs";
-import { processTask } from "./worker.mjs";
+import { processTask, startNewChat } from "./worker.mjs";
 import { sendWechatText } from "./notifier.mjs";
 import { createQrServer } from "./httpqr.mjs";
 import { acquireLock } from "./lock.mjs";
 import { handleCommand } from "./commands.mjs";
+import { isPaused, pauseInfo } from "./gate.mjs";
 
 const cfg = loadConfig();
 const log = createLogger(join(cfg.dataDir, "logs"));
@@ -51,6 +52,8 @@ let page = null;
 let server = null;
 let lock = null;
 let busy = false;
+let pausedLogged = false;
+let quotaBackoffUntil = 0; // 真配额用完后的退避期，避免顺延→重排空转
 let cooldownUntil = 0;
 let lastQrNotify = 0;
 let qrUrl = "";
@@ -82,9 +85,12 @@ function intake() {
       runtime: { busy, cooldownUntil },
     });
     if (reply) {
-      const parts = Array.isArray(reply) ? reply : [reply];
-      log.info("msg.command", { head: text.slice(0, 20), parts: parts.length });
+      // 搜索类指令是异步的（要问本地检索服务），统一用 Promise 处理
       void (async () => {
+        const resolved = await reply;
+        if (!resolved) return;
+        const parts = Array.isArray(resolved) ? resolved : [resolved];
+        log.info("msg.command", { head: text.slice(0, 20), parts: parts.length });
         for (let i = 0; i < parts.length; i++) {
           let res = await sendWechatText(cfg, parts[i], (e, x) => log.info(e, x), { force: true });
           // 发送超时/失败重试一次：iLink 偶发卡住 20 秒，重试通常能成功
@@ -129,6 +135,40 @@ function intake() {
   }
 }
 
+/** 调试：把当前浏览器页面状态 dump 给 /debug/* 接口（排查点点对话框用） */
+async function inspectPage(kind, params = new URLSearchParams()) {
+  if (!page) return { error: "浏览器未启动" };
+  if (kind === "eval") {
+    // 只允许本机调试：执行一小段 JS 并回传结果（排查 DOM 用）
+    const code = params.get("code") || "";
+    if (!code) return { error: "缺少 code" };
+    return { result: await page.evaluate(code) };
+  }
+  if (kind === "text") {
+    const text = await page.evaluate(() => document.body.innerText || "");
+    return { url: page.url(), length: text.length, text: text.slice(0, 4000) };
+  }
+  if (kind === "chat") {
+    return await page.evaluate(() => {
+      const pick = (sel, n) =>
+        Array.from(document.querySelectorAll(sel))
+          .slice(0, n)
+          .map((e) => ({
+            cls: String(e.className || "").slice(0, 90),
+            txt: (e.innerText || e.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 50),
+          }))
+          .filter((x) => x.txt || x.cls);
+      return {
+        url: location.href,
+        buttons: pick('button,[role="button"],[class*="btn"],[class*="icon"]', 80),
+        chatish: pick('[class*="chat"],[class*="conversation"],[class*="session"]', 60),
+        inputs: pick("textarea,input", 20),
+      };
+    });
+  }
+  return { kinds: ["text", "chat"], url: page.url() };
+}
+
 async function onQr(qrPath) {
   try { server.setQr(readFileSync(qrPath)); } catch {}
   const now = Date.now();
@@ -150,7 +190,7 @@ async function runBatch() {
     page = b.page;
 
     if (!server) {
-      server = createQrServer({ port: cfg.httpPort, log: (e, x) => log.info(e, x), outDir: cfg.outDir });
+      server = createQrServer({ port: cfg.httpPort, log: (e, x) => log.info(e, x), outDir: cfg.outDir, inspect: inspectPage });
       await server.listen();
       qrUrl = cfg.publicUrl ? cfg.publicUrl.replace(/\/+$/, "") + "/qr" : `http://${lanIp()}:${cfg.httpPort}/qr`;
       log.info("http.ready", { qrUrl });
@@ -166,6 +206,11 @@ async function runBatch() {
     log.info("batch.start", { pending: q.pendingCount(), batch });
     let first = true;
     while (processed + failed < batch) {
+      // 冷却结束后也要再查一次暂停，否则暂停指令会晚一条才生效
+      if (isPaused(cfg.dataDir)) {
+        log.info("batch.paused", { done: processed + failed, left: q.pendingCount() });
+        break;
+      }
       const task = first ? q.nextNewest() : q.nextOldest();
       first = false;
       if (!task) break;
@@ -187,7 +232,9 @@ async function runBatch() {
         await notify(`✅ 已采集《${r.title}》\n${r.answer.replace(/\s/g, "").length} 字 · 文稿已存本地`);
       } else if (r.errorKind === "quota") {
         q.mark(task.id, STATUS.DEFERRED, { errorKind: "quota", errorMsg: r.errorMsg });
-        log.warn("task.deferred", { id: task.id });
+        log.warn("task.deferred", { id: task.id, msg: r.errorMsg });
+        quotaBackoffUntil = Date.now() + (cfg.quotaBackoffMin ?? 30) * 60_000;
+        log.info("quota.backoff", { untilMin: cfg.quotaBackoffMin ?? 30 });
         await notify("⚠️ 点点配额已用完，剩余任务顺延到下次。");
         break;
       } else if (r.errorKind === "login") {
@@ -204,6 +251,16 @@ async function runBatch() {
       } else {
         q.mark(task.id, STATUS.RETRY, { errorKind: "ui", errorMsg: r.errorMsg });
         log.warn("task.retry", { id: task.id, attempt: task.attempts + 1 });
+      }
+
+      // 这一条收尾后立刻清空点点对话：对话框应该时刻是干净的
+      try {
+        await startNewChat(page, (e, x) => log.info(e, x), `clear-after#${task.id}`);
+      } catch {}
+
+      if (isPaused(cfg.dataDir)) {
+        log.info("batch.paused", { done: processed + failed, left: q.pendingCount() });
+        break; // 这一条收尾后不再继续，剩下的留到恢复
       }
 
       if (processed + failed < batch && q.pendingCount() > 0) {
@@ -252,11 +309,25 @@ function tick() {
   }
 
   if (busy) return;
+
+  // 暂停闸门：data/paused.json 存在时不开新批次（当前这一条照常收尾）
+  if (isPaused(cfg.dataDir)) {
+    if (!pausedLogged) {
+      pausedLogged = true;
+      const info = pauseInfo(cfg.dataDir);
+      log.info("queue.paused", { at: info?.at || null, note: info?.note || "" });
+    }
+    return;
+  }
+  pausedLogged = false;
+
   if (q.pendingCount() <= 0) {
-    // 空闲时检查：昨天因配额顺延的任务是否该重新入队
+    // 「新增」清空后，立刻把顺延的接上来（不用等第二天、也不用等空闲）
+    // 但真实配额用完时要退避，否则会顺延→重排→又顺延地空转
+    if (Date.now() < quotaBackoffUntil) return;
     try {
-      const n = q.requeueDeferredNotToday(new Date().toLocaleDateString("en-CA"));
-      if (n) log.info("deferred.requeued", { n });
+      const n = q.requeueByStatus("deferred");
+      if (n) log.info("deferred.appended", { n, pending: q.pendingCount() });
     } catch (e) {
       log.error("deferred.requeue_failed", { msg: String(e?.message || e) });
     }
@@ -270,7 +341,7 @@ function tick() {
 async function main() {
   lock = acquireLock(join(cfg.dataDir, "worker.lock"), (e, x) => log.info(e, x));
 
-  server = createQrServer({ port: cfg.httpPort, log: (e, x) => log.info(e, x), outDir: cfg.outDir });
+  server = createQrServer({ port: cfg.httpPort, log: (e, x) => log.info(e, x), outDir: cfg.outDir, inspect: inspectPage });
   await server.listen();
   qrUrl = cfg.publicUrl ? cfg.publicUrl.replace(/\/+$/, "") + "/qr" : `http://${lanIp()}:${cfg.httpPort}/qr`;
   log.info("service.start", {
@@ -304,3 +375,4 @@ main().catch(async (e) => {
   await shutdown("fatal");
   process.exit(1);
 });
+

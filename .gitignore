@@ -9,3 +9,7 @@ config.json
 !.env.example
 
 .history/
+
+# 宿主机检索服务的本地模型（体积大，按需下载）
+host-tools/models/
+host-tools/.models/

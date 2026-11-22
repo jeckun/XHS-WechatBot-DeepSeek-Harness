@@ -1,0 +1,9 @@
+{
+  "name": "xhs-dian-host-tools",
+  "private": true,
+  "type": "module",
+  "description": "宿主机侧工具：本地 embedding 索引与检索服务（不进容器镜像）",
+  "dependencies": {
+    "@xenova/transformers": "2.17.2"
+  }
+}

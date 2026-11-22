@@ -24,3 +24,24 @@ export function extractKey(url) {
 export function isXhsUrl(url) {
   return /xiaohongshu\.com|xhslink\.(cn|com)/i.test(url || "");
 }
+
+// 微信分享文本里，短链前面那一段就是笔记标题，后面跟着一堆 App 引导语：
+// "... 复制这段，去【小红书】发现更多好内容~" / "快戳【小红书】..." / "存好这段..."
+const BOILER_RE =
+  /(复制|拷走|存好|存下|保存|先复制|把文本复制|戳进|快戳|快看|来【小红书】|去【小红书】|进【小红书】|打开【小红书】|直达【小红书】|前往【小红书】|保留这段|长按|进入【小红书】|【小红书】|这篇笔记|这篇分享|这篇内容|等你来)/;
+
+const TRAILING_RE = /[\s…\.~、，,]+$/u;
+const TAIL_VERB_RE = /(快戳|快看|戳进|前往|打开|直达|保留|存好|存下|复制|拷走|欢迎交流|来|去|进)$/;
+
+/** 从整条分享文本里抠出标题（没有就返回 null） */
+export function titleFromText(text) {
+  if (!text) return null;
+  let t = String(text).replace(/https?:\/\/\S+/g, " ");
+  const cut = t.search(BOILER_RE);
+  if (cut > 0) t = t.slice(0, cut);
+  t = t.replace(/\s+/g, " ").trim();
+  t = t.replace(TRAILING_RE, "").trim();
+  t = t.replace(TAIL_VERB_RE, "").trim();
+  t = t.replace(TRAILING_RE, "").trim();
+  return t.length >= 2 ? t.slice(0, 80) : null;
+}

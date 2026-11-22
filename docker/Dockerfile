@@ -1,8 +1,8 @@
 FROM docker.1panel.live/library/node:22-alpine
 
 # Chromium + Xvfb：headed 浏览器需要虚拟屏（headless 会被小红书风控拒绝）
-# Alpine 3.24 默认源即可，无需换镜像
-RUN apk add --no-cache chromium xvfb tini tzdata \
+# x11vnc + novnc + websockify：把虚拟屏投成网页，方便盯着采集过程看问题
+RUN apk add --no-cache chromium xvfb tini tzdata x11vnc novnc websockify \
  && rm -rf /var/cache/apk/*
 
 WORKDIR /app
@@ -19,6 +19,6 @@ ENV DISPLAY=:99 \
     XHS_CHROME_EXEC=/usr/bin/chromium-browser \
     HOME=/root
 
-EXPOSE 8080
+EXPOSE 8080 6080
 
 ENTRYPOINT ["/sbin/tini", "--", "/entrypoint.sh"]

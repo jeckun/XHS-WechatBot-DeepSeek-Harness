@@ -7,14 +7,28 @@ import { join } from "node:path";
 
 const AI_CHAT = "https://www.xiaohongshu.com/ai_chat";
 
-const QUOTA_RE = /次数已用完|今日次数|上限|稍后再试|请求过于频繁|请明日再试/;
+// 只认"配额用完"的明确说法。之前带 "上限"/"稍后再试" 之类泛词，
+// 页面正文里随便一句"字数上限"就会被误判成配额用完，导致明明能采却被顺延。
+const QUOTA_RE = /今日(的)?(对话)?次数(已)?用完|次数已用完|对话次数已用完|请明日再试|明天再来|今日额度已用完/;
 
 /** 把页面正文里的错误信息归类 */
 export async function classifyPageError(page) {
   const txt = await page.evaluate(() => document.body.innerText || "").catch(() => "");
-  if (QUOTA_RE.test(txt)) return "quota";
   if (/安全限制|网络存在风险|300012/.test(txt)) return "login";
+  if (QUOTA_RE.test(txt)) return "quota";
   return null;
+}
+
+/** 判定为配额时，把证据（命中的那段正文）写进日志，避免再靠猜 */
+export async function quotaEvidence(page) {
+  try {
+    const txt = await page.evaluate(() => document.body.innerText || "");
+    const m = txt.match(QUOTA_RE);
+    const at = m ? Math.max(0, txt.indexOf(m[0]) - 40) : 0;
+    return { matched: m ? m[0] : null, snippet: txt.slice(at, at + 160).replace(/\n+/g, " | ") };
+  } catch {
+    return { matched: null, snippet: "" };
+  }
 }
 
 /** 清理点点回复：去掉"复制"按钮文字与末尾推荐问题 */
@@ -61,6 +75,44 @@ function safeFileName(name) {
   );
 }
 
+/** 找到真正可用的聊天输入框：排除 aria-hidden，再按实际尺寸过滤掉 0×0 的幽灵节点 */
+async function findChatInput(page) {
+  const loc = page.locator('textarea:not([aria-hidden="true"])');
+  const n = await loc.count();
+  for (let i = 0; i < n; i++) {
+    const el = loc.nth(i);
+    const box = await el.boundingBox().catch(() => null);
+    if (box && box.width > 100 && box.height > 10) return el;
+  }
+  return null;
+}
+
+/**
+ * 开一个全新的点点对话。
+ * 目的：点点对话框每篇都应该干净——只包含"这一篇的笔记卡片 + 一句「文案」"，
+ * 不能把前面几十篇的问答都留在上下文里（会串味、也会显得很乱）。
+ */
+export async function startNewChat(page, log, tag = "") {
+  try {
+    // 调用方已经打开 /ai_chat，这里只负责点「新对话」
+    const btn = page.locator('button[aria-label="新对话"]').first();
+    const n = await btn.count();
+    if (!n) {
+      log?.("worker.new_chat_missing", { tag });
+      return false;
+    }
+    await btn.click({ timeout: 8000 });
+    await page.waitForTimeout(1800);
+    const url = page.url();
+    const fresh = url.includes("/ai_chat") && !url.includes("conversationId");
+    log?.("worker.new_chat", { tag, url, fresh });
+    return fresh;
+  } catch (e) {
+    log?.("worker.new_chat_failed", { tag, msg: String(e?.message || e).slice(0, 120) });
+    return false;
+  }
+}
+
 /**
  * 访问笔记页并停留足够久。
  * 关键：停留太短时小红书不会写入"历史浏览"，后面的导入就找不到这条笔记。
@@ -86,9 +138,12 @@ async function readNoteTitle(page) {
 /** 打开点点 → 上传笔记 → 历史浏览，返回卡片列表并选中匹配项
  * requireFirst=true 时，只接受"历史浏览第一条就是目标"的情况；
  * 不是第一条就返回 ok:false，让调用方重新打开视频再看几秒。 */
-async function pickNoteInDian(page, titleKey, requireFirst = false) {
+async function pickNoteInDian(page, titleKey, requireFirst = false, log = null, tag = "") {
   await page.goto(AI_CHAT, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForTimeout(4000);
+
+  // 每篇都在全新对话里上传：对话框只留这一篇的卡片 + 一句「文案」
+  await startNewChat(page, log, tag);
 
   await page.locator("button.ai-input-action-btn").first().click({ timeout: 15000 });
   await page.waitForTimeout(1200);
@@ -181,7 +236,7 @@ export async function processTask(page, task, cfg, log, q) {
   const key = title.slice(0, 12);
 
   // 2) 点点选笔记：先要求"历史浏览第一条就是目标"；否则重新打开视频再看几秒
-  let picked = await pickNoteInDian(page, key, true);
+  let picked = await pickNoteInDian(page, key, true, log, `task#${task.id}`);
   if (!picked.ok) {
     log?.("worker.history_retry", {
       id: task.id,
@@ -190,7 +245,7 @@ export async function processTask(page, task, cfg, log, q) {
     });
     await visitNote(page, task.url);   // 再打开一次，让它排到第一条
     await page.waitForTimeout(2500);
-    picked = await pickNoteInDian(page, key, false); // 这次只要有匹配即可
+    picked = await pickNoteInDian(page, key, false, log, `task#${task.id}-retry`); // 这次只要有匹配即可
   }
   if (!picked.ok) {
     return {
@@ -202,30 +257,63 @@ export async function processTask(page, task, cfg, log, q) {
   log?.("worker.imported", { id: task.id, matched: picked.hit.text });
 
   // 3) 发提示词
-  const ta = page.locator('textarea:not([aria-hidden="true"])').last();
+  // 注意：页面上有多个 textarea，其中一个是 0×0 的隐藏框（aria-hidden 之外还有幽灵节点），
+  // 用 .last() 会点到它 → click 超时。这里按"有实际尺寸"挑真正可输入的那个。
+  const ta = await findChatInput(page);
+  if (!ta) return { ...result, errorKind: "permanent", errorMsg: "找不到可用的输入框（textarea 全都不可见）" };
   await ta.click({ timeout: 15000 });
   await ta.fill(cfg.prompt || "文案");
-  await page.waitForTimeout(400);
-  await page.locator(".bottom-box-right-submit-button").first().click({ timeout: 15000 });
-  log?.("worker.sent", { id: task.id });
+  await page.waitForTimeout(500);
+
+  // 提交：先点发送按钮；按钮可能因框架状态没变而点不动，退回回车键发送
+  let how = "button";
+  try {
+    await page.locator(".bottom-box-right-submit-button").first().click({ timeout: 8000 });
+  } catch {
+    how = "enter";
+    await ta.press("Enter").catch(() => {});
+    await page.waitForTimeout(300);
+  }
+  log?.("worker.sent", { id: task.id, how });
 
   // 4) 等结果
+  // 不能一看有字就收：点点是流式输出，早抓只会拿到半截。
+  // 判据：没有"正在思考/停止生成" + 有内容 + 连续两轮（约 12 秒）文本不再变化。
   const deadline = Date.now() + (cfg.answerTimeoutSec || 300) * 1000;
   let raw = "";
+  let prevText = "";
+  let stableRounds = 0;
   while (Date.now() < deadline) {
     await page.waitForTimeout(6000);
     const st = await page.evaluate(() => {
-      const thinking = /正在思考|暂停生成/.test(document.body.innerText);
+      const thinking = /正在思考|暂停生成|停止生成|生成中/.test(document.body.innerText);
       const nodes = document.querySelectorAll(".ai-message-finished");
       const last = nodes[nodes.length - 1];
       return { thinking, text: last ? (last.innerText || "").trim() : "" };
     });
-    if (!st.thinking && /口播文稿|文案/.test(st.text)) { raw = st.text; break; }
+    if (st.text && st.text === prevText) stableRounds++;
+    else stableRounds = 0;
+    prevText = st.text;
+
+    const looksDone = !st.thinking && st.text.length > 60 && stableRounds >= 2;
+    if (looksDone) { raw = st.text; break; }
     const q = await classifyPageError(page);
-    if (q === "quota") return { ...result, errorKind: "quota", errorMsg: "点点配额不足" };
+    if (q === "quota") {
+      const ev = await quotaEvidence(page);
+      log?.("worker.quota_evidence", { id: task.id, ...ev });
+      return { ...result, errorKind: "quota", errorMsg: `点点提示配额用完（${ev.matched || "未定位到原句"}）` };
+    }
+    if (q === "login") return { ...result, errorKind: "login", errorMsg: "等待生成时被要求登录" };
   }
 
-  if (!raw) return { ...result, errorKind: "ui", errorMsg: "等待文案超时" };
+  if (!raw) {
+    // 超时也要留证据：到底停在「正在思考」还是根本没发出去
+    const ev = await page
+      .evaluate(() => (document.body.innerText || "").replace(/\n+/g, " | ").slice(0, 200))
+      .catch(() => "");
+    log?.("worker.timeout_evidence", { id: task.id, snippet: ev });
+    return { ...result, errorKind: "ui", errorMsg: "等待文案超时" };
+  }
 
   // 去掉点点开场白与"标题｜口播文稿"包装行
   const answer = stripPreamble(cleanAnswer(raw));
@@ -255,3 +343,4 @@ export async function processTask(page, task, cfg, log, q) {
   log?.("worker.saved", { id: task.id, path, len: answer.length });
   return { ...result, ok: true, title, path, answer };
 }
+

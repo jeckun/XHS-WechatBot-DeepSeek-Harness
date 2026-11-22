@@ -2,6 +2,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { titleFromText } from "./links.mjs";
 
 export const STATUS = {
   PENDING: "pending",
@@ -53,6 +54,8 @@ export function openQueue(dbPath) {
   db.exec(SCHEMA);
   // 迁移：记录解析后的真实 noteId（短链解出的），用于跨 URL 形式去重
   try { db.exec("ALTER TABLE tasks ADD COLUMN resolved_note_id TEXT"); } catch {}
+  // 迁移：这条是否曾被顺延过（重排回 pending 后仍能在队列里标出「顺延」）
+  try { db.exec("ALTER TABLE tasks ADD COLUMN deferred_once INTEGER NOT NULL DEFAULT 0"); } catch {}
 
   const now = () => new Date().toISOString();
 
@@ -77,9 +80,9 @@ export function openQueue(dbPath) {
 
       const r = db
         .prepare(
-          "INSERT INTO tasks (note_id, url, raw_text, status, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+          "INSERT INTO tasks (note_id, url, title, raw_text, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
         )
-        .run(noteId || null, url, rawText, STATUS.PENDING, now(), now());
+        .run(noteId || null, url, titleFromText(rawText), rawText, STATUS.PENDING, now(), now());
       return { id: Number(r.lastInsertRowid), duplicate: false, status: STATUS.PENDING };
     },
 
@@ -121,7 +124,7 @@ export function openQueue(dbPath) {
     nextNewest() {
       return db
         .prepare(
-          "SELECT * FROM tasks WHERE status IN ('pending','retry','needs_login') ORDER BY id DESC LIMIT 1",
+          "SELECT * FROM tasks WHERE status IN ('pending','retry','needs_login','deferred') ORDER BY deferred_once ASC, id DESC LIMIT 1",
         )
         .get();
     },
@@ -130,7 +133,7 @@ export function openQueue(dbPath) {
     nextOldest() {
       return db
         .prepare(
-          "SELECT * FROM tasks WHERE status IN ('pending','retry','needs_login') ORDER BY id ASC LIMIT 1",
+          "SELECT * FROM tasks WHERE status IN ('pending','retry','needs_login','deferred') ORDER BY deferred_once ASC, id ASC LIMIT 1",
         )
         .get();
     },
@@ -190,7 +193,7 @@ export function openQueue(dbPath) {
     pendingCount() {
       const r = db
         .prepare(
-          "SELECT COUNT(*) n FROM tasks WHERE status IN ('pending','retry','needs_login')",
+          "SELECT COUNT(*) n FROM tasks WHERE status IN ('pending','retry','needs_login','deferred')",
         )
         .get();
       return Number(r.n);
@@ -203,6 +206,7 @@ export function openQueue(dbPath) {
     mark(id, status, extra = {}) {
       const cur = api.get(id);
       if (!cur) return;
+      const deferredOnce = status === STATUS.DEFERRED ? 1 : cur.deferred_once || 0;
       const attempts =
         extra.attempts !== undefined
           ? extra.attempts
@@ -213,19 +217,21 @@ export function openQueue(dbPath) {
         // 成功即洗净历史错误：否则重试成功后仍留 error_kind，统计会把成功算成失败
         db.prepare(
           `UPDATE tasks SET status=?, attempts=?, error_kind=NULL, error_msg=NULL,
-           output_path=COALESCE(?,output_path), updated_at=? WHERE id=?`,
-        ).run(status, attempts, extra.outputPath ?? null, now(), id);
+           output_path=COALESCE(?,output_path), deferred_once=?, updated_at=? WHERE id=?`,
+        ).run(status, attempts, extra.outputPath ?? null, deferredOnce, now(), id);
         return;
       }
       db.prepare(
         `UPDATE tasks SET status=?, attempts=?, error_kind=COALESCE(?,error_kind),
-         error_msg=COALESCE(?,error_msg), output_path=COALESCE(?,output_path), updated_at=? WHERE id=?`,
+         error_msg=COALESCE(?,error_msg), output_path=COALESCE(?,output_path),
+         deferred_once=?, updated_at=? WHERE id=?`,
       ).run(
         status,
         attempts,
         extra.errorKind ?? null,
         extra.errorMsg ?? null,
         extra.outputPath ?? null,
+        deferredOnce,
         now(),
         id,
       );
@@ -248,3 +254,5 @@ export function openQueue(dbPath) {
 
   return api;
 }
+
+

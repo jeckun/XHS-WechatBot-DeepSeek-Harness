@@ -8,6 +8,8 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
+      # 网页版 VNC：看采集过程用 http://<IP>:6080/vnc.html
+      - "6080:6080"
     volumes:
       # 登录态（最关键，别删；删了就要重新扫码）
       - ../profile:/app/profile
@@ -24,4 +26,11 @@ services:
       # 想要发微信通知设为 1；通知依赖 DSH 的 context_token
       XHS_NOTIFY: "1"
       XHS_PUBLIC_URL: "http://192.168.3.5:8080"
+      # 1=打开网页版 VNC（默认开），0=关闭
+      XHS_VNC: "1"
+      # 宿主机本地检索服务（宿主机跑 host-tools/searchd.mjs）
+      XHS_SEARCH_URL: "http://host.docker.internal:7788"
+    # 让容器能访问宿主机上的检索服务
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     shm_size: 1gb

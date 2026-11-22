@@ -4,9 +4,10 @@
 import { loadConfig } from "./config.mjs";
 import { createLogger } from "./log.mjs";
 import { openQueue, STATUS } from "./queue.mjs";
-import { extractUrl, extractKey, isXhsUrl } from "./links.mjs";
+import { extractUrl, extractKey, isXhsUrl, titleFromText } from "./links.mjs";
 import { loadCatalog, upsertItem, setCategory, pendingItems } from "./catalog.mjs";
 import { classify } from "./classify.mjs";
+import { setPaused, isPaused, pauseInfo } from "./gate.mjs";
 import { join } from "node:path";
 
 const cfg = loadConfig();
@@ -16,10 +17,11 @@ const q = openQueue(join(cfg.dataDir, "queue.db"));
 const [, , cmd, ...args] = process.argv;
 
 function fmt(t) {
+  const title = t.title || titleFromText(t.raw_text) || "-";
   return [
     String(t.id).padStart(3),
     t.status.padEnd(12),
-    (t.title || "-").slice(0, 30).padEnd(32),
+    title.slice(0, 30).padEnd(32),
     (t.error_kind || "").padEnd(9),
     t.attempts,
     t.created_at.slice(11, 19),
@@ -71,6 +73,39 @@ switch (cmd) {
       console.log(`  #${r.id} [${r.error_kind || "-"}] ${r.error_msg || "(无原因)"}`);
     }
     console.log(`待处理 ${q.pendingCount()} 条`);
+    break;
+  }
+
+  case "search": {
+    const kw = args.join(" ").trim();
+    if (!kw) { console.log("用法: node src/cli.mjs search <关键词>"); process.exit(1); }
+    const url = (process.env.XHS_SEARCH_URL || "http://127.0.0.1:7788");
+    try {
+      const r = await fetch(`${url}/search?q=${encodeURIComponent(kw)}&limit=7`, { signal: AbortSignal.timeout(8000) });
+      const j = await r.json();
+      console.log(`🔍 「${kw}」命中 ${j.hits.length} 篇 / ${j.ms}ms`);
+      j.hits.forEach((h, i) => {
+        console.log(`\n${i + 1}. ${h.title}`);
+        console.log(`   ${h.date} · ${h.category || "（待分类）"} · score=${h.score}`);
+        if (h.snippet) console.log(`   ${h.snippet}`);
+      });
+    } catch (e) {
+      console.log(`检索服务不可用（${url}）：${String(e?.message || e)}`);
+      console.log("先启动：node host-tools/searchd.mjs");
+      process.exit(1);
+    }
+    break;
+  }
+
+  case "search-index": {
+    const url = (process.env.XHS_SEARCH_URL || "http://127.0.0.1:7788");
+    try {
+      const r = await fetch(`${url}/reindex`, { method: "POST", signal: AbortSignal.timeout(120000) });
+      console.log(JSON.stringify(await r.json(), null, 1));
+    } catch (e) {
+      console.log(`检索服务不可用（${url}）：${String(e?.message || e)}`);
+      process.exit(1);
+    }
     break;
   }
 
@@ -130,6 +165,20 @@ switch (cmd) {
         `${v.firstDone ? hm(v.firstDone) : "   -    "}   ${v.lastDone ? hm(v.lastDone) : "   -    "}   ${v.firstQuota ? hm(v.firstQuota) : "-"}`,
       );
     }
+    break;
+  }
+
+  case "pause": {
+    const info = setPaused(cfg.dataDir, true, args.join(" "));
+    log.info("queue.paused", { at: info.at });
+    console.log(`⏸ 队列已暂停（${info.at}）。正在处理的那条会收尾，之后不再开工。`);
+    break;
+  }
+
+  case "resume": {
+    setPaused(cfg.dataDir, false);
+    log.info("queue.resumed", {});
+    console.log("▶️ 队列已恢复，下一轮心跳继续。");
     break;
   }
 

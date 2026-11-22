@@ -13,7 +13,7 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-export function createQrServer({ port = 8080, log, outDir } = {}) {
+export function createQrServer({ port = 8080, log, outDir, inspect } = {}) {
   const state = {
     phase: "idle",
     loggedIn: false,
@@ -79,6 +79,22 @@ export function createQrServer({ port = 8080, log, outDir } = {}) {
   }
 
   const server = createServer((req, res) => {
+    // 调试：把当前页面状态 dump 出来（排查点点的对话框用）
+    if (req.url.startsWith("/debug/")) {
+      const u = new URL(req.url, "http://127.0.0.1");
+      const kind = u.pathname.slice(7);
+      void (async () => {
+        try {
+          const data = inspect ? await inspect(kind, u.searchParams) : { error: "inspect 未注入" };
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+          res.end(JSON.stringify(data, null, 1));
+        } catch (e) {
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ error: String(e?.message || e) }));
+        }
+      })();
+      return;
+    }
     // 文稿索引页
     if (req.url === "/docs" || req.url.startsWith("/docs?")) {
       const cat = outDir ? loadCatalog({ outDir }) : { items: [] };

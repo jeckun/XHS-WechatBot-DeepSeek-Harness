@@ -22,7 +22,7 @@ export const DEFAULTS = {
   chromeChannel: "chrome",        // 用本机已装 Chrome；容器里改 "chromium"
   chromeExecutable: process.env.XHS_CHROME_EXEC || "", // 容器内 /usr/bin/chromium-browser
   headless: false,                // 必须 false：headless 会被小红书风控拦截(300012)
-  windowPosition: "-32000,-32000",// 移到屏幕外 → 视觉不可见
+  windowPosition: process.env.XHS_WINDOW_POS || "0,0", // 0,0 才能被 VNC 看到；要隐藏就设 "-32000,-32000"
   viewport: { width: 1440, height: 900 },
   prompt: "文案",                 // 点点提示词
   answerTimeoutSec: 300,          // 等待点点出结果的超时
@@ -33,6 +33,7 @@ export const DEFAULTS = {
   batchCooldownMax: 16,  // 批间静默最长（分钟），取区间内随机
   itemDelayMin: 2,       // 批内每条之间最小间隔（分钟）
   itemDelayMax: 5,       // 批内每条之间最大间隔（分钟）
+  quotaBackoffMin: 30,   // 真配额用完后暂停重排的退避时长（分钟），防止顺延→重排空转
 
   // 通知
   quietStartHour: 22,    // 静默时段开始（含）
