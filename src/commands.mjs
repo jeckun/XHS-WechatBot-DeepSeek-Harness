@@ -3,11 +3,12 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadCatalog } from "./catalog.mjs";
 import { titleFromText } from "./links.mjs";
+import { displayTitle } from "./title.mjs";
 import { isPaused, pauseInfo, setPaused } from "./gate.mjs";
-import { openSearchDb, searchKeyword, searchVector, rrf, groupByDoc, makeSnippet, hashText } from "./search.mjs";
+import { openSearchDb, searchKeyword, rrf, groupByDoc } from "./search.mjs";
 import { existsSync } from "node:fs";
 
-const VERSION = "1.39";
+const VERSION = "1.48";
 const PAGE_SIZE = 7;
 const TOP_CATS = 3; // 清单里默认只展示数量最多的 3 个分类
 const DIVIDER = "━━━━━━━━━━━━━━";
@@ -26,9 +27,35 @@ const CMD_SEARCH = /^(?:q|Q|搜索|搜|查找)\s+(.+)$/;
 const CMD_HELP = /^(帮助|help|用法|\?|？)\s*$/i;
 const CMD_INTRO = /^(介绍|功能|功能介绍|简介|说明|about)\s*$/i;
 
-const VIEW_TTL_MS = 10 * 60 * 1000;
-// 翻页上下文：page/filter + 最后一次出列表时间。超过 TTL 或进程重启即失效。
-const view = { page: 0, filter: null, at: 0 };
+// 「当前列表」：清单和搜索结果共用同一个，落盘到 data/view.json。
+// 最近一次「清单」或「Q 查询」产生的列表就是当前列表，编号永远对应当前列表；
+// 不会因为时间过去、进程重启而回落到另一种列表。
+const view = { kind: null, page: 0, filter: null, q: "", hits: [], at: 0 };
+let viewLoaded = false;
+
+function viewPath(cfg) {
+  return join(cfg.dataDir, "view.json");
+}
+
+function loadView(cfg) {
+  if (viewLoaded) return view;
+  viewLoaded = true;
+  try {
+    const j = JSON.parse(readFileSync(viewPath(cfg), "utf8"));
+    if (j && j.kind) Object.assign(view, j);
+  } catch {}
+  return view;
+}
+
+function saveView(cfg) {
+  try {
+    writeFileSync(
+      viewPath(cfg),
+      JSON.stringify({ ...view, hits: (view.hits || []).slice(0, 60) }),
+      "utf8",
+    );
+  } catch {}
+}
 
 // 长文阅读游标：微信单条消息会被截断（约 3000 字符），所以分段推送，靠「接着看」取下一段
 // 游标落盘到 data/reader.json —— 进程重启、隔几小时回来都能接着读
@@ -95,7 +122,32 @@ function sliceChunk(body, offset) {
  * 队列总览：新增 + 顺延合成一张表，按执行顺序排（每批第一条取最新，其余按入队顺序）
  * 微信单条会被截断，所以按 1200 字符左右切成多段，服务会依次发出
  */
-function queueReply(cfg, q) {
+/**
+ * 队列状态行：必须反映"此刻真在干什么"，不能有活儿就说在采、没活儿也说在采。
+ *  暂停闸门 > 批次执行中 > 批次间隔（冷却）> 有积压待开工 > 空闲
+ */
+function queueStatusLine(cfg, q, runtime = {}, paused = isPaused(cfg.dataDir)) {
+  if (paused) {
+    const info = pauseInfo(cfg.dataDir);
+    const when = info?.at
+      ? new Date(info.at).toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZone: "Asia/Shanghai",
+        })
+      : "";
+    return `⏸ 已暂停采集（${when} 起，发「继续」恢复）`;
+  }
+  if (runtime?.busy) return "▶️ 采集中（正处理这一批）";
+  if (runtime?.cooldownUntil && Date.now() < runtime.cooldownUntil) {
+    const m = Math.max(1, Math.ceil((runtime.cooldownUntil - Date.now()) / 60000));
+    return `💤 批次间隔（约 ${m} 分钟后继续）`;
+  }
+  if (q.pendingCount() > 0) return "⏳ 待开工（即将进入下一批）";
+  return "⏸ 暂停采集（队列为空，发链接即入队）";
+}
+
+function queueReply(cfg, q, opts = {}) {
   const all = q.db
     .prepare(
       "SELECT id, status, raw_text, title, deferred_once FROM tasks WHERE status IN ('pending','deferred') ORDER BY id",
@@ -110,12 +162,18 @@ function queueReply(cfg, q) {
   const byNewest = [...all].sort((a, b) => (a.deferred_once - b.deferred_once) || (b.id - a.id));
   const ordered = [...(byNewest.length ? [byNewest[0]] : []), ...byNewest.slice(1).sort((a, b) => (a.deferred_once - b.deferred_once) || (a.id - b.id))];
 
-  const titleOf = (r) =>
-    (r.title || titleFromText(r.raw_text) || "(无标题)").replace(/\s+/g, " ").slice(0, 40);
+  // 纯链接消息没有标题：用短码占位，等采集时再读真实标题
+  const titleOf = (r) => {
+    const t = displayTitle(r.title || titleFromText(r.raw_text) || "");
+    if (t) return t;
+    const code =
+      (String(r.url || "").match(/(?:xhslink\.cn\/[a-z]\/|item\/)([A-Za-z0-9]{6,})/i) || [])[1] || "";
+    return code ? `（纯链接 · ${code}）` : "（纯链接，标题待读取）";
+  };
 
   const paused = isPaused(cfg.dataDir);
   const lines = [`📥 队列 ${ordered.length} 条（新增 ${pending.length} · 顺延 ${deferred.length}）`];
-  lines.push(paused ? "⏸ 暂停中，发「继续」开始采集" : "▶️ 采集中");
+  lines.push(queueStatusLine(cfg, q, opts.runtime, paused));
   lines.push("");
   if (!ordered.length) lines.push("（队列为空，发链接即入队）");
   ordered.forEach((r, i) => {
@@ -136,25 +194,19 @@ function queueReply(cfg, q) {
   return parts;
 }
 
-// 上一次搜索结果（回复编号时优先按它解析全文）
-const search = { at: 0, q: "", hits: [], page: 0 };
-function loadSearch() {
-  return search;
-}
-
 const SEARCH_URL = process.env.XHS_SEARCH_URL || "http://host.docker.internal:7788";
 const SEARCH_MAX = 50; // 检索服务最多回这么多篇，再按清单规则分页
 
 /** 搜索结果显示：逐行对齐微信端「清单」的版式（含分类块与翻页分割线） */
 function renderSearchPage(cfg, q) {
-  const hits = search.hits;
+  const hits = view.hits;
   const total = hits.length;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  search.page = Math.min(Math.max(search.page, 0), pages - 1);
-  const start = search.page * PAGE_SIZE;
+  view.page = Math.min(Math.max(view.page, 0), pages - 1);
+  const start = view.page * PAGE_SIZE;
   const pageHits = hits.slice(start, start + PAGE_SIZE);
 
-  const head = `🔍 搜索「${q}」（共 ${total} 篇 · 第 ${search.page + 1}/${pages} 页）`;
+  const head = `🔍 搜索「${q}」（共 ${total} 篇 · 第 ${view.page + 1}/${pages} 页）`;
   const lines = pageHits.map((h, i) => `${start + i + 1}. ${h.title}`);
 
   const out = [head, "", ...lines, "", "回复编号看全文"];
@@ -179,8 +231,8 @@ function renderSearchPage(cfg, q) {
 
   // 翻页提示放最底部，和清单一致
   const nav = [];
-  if (search.page > 0) nav.push("上一页");
-  if (search.page < pages - 1) nav.push("下一页");
+  if (view.page > 0) nav.push("上一页");
+  if (view.page < pages - 1) nav.push("下一页");
   if (nav.length) {
     out.push("", DIVIDER, "");
     const hint =
@@ -192,7 +244,7 @@ function renderSearchPage(cfg, q) {
     out.push(hint);
   }
 
-  if (search.degraded) out.push("", "（检索服务未启动，当前为关键词降级结果）");
+  if (view.degraded) out.push("", "（检索服务未启动，当前为关键词降级结果）");
   return out.join("\n");
 }
 
@@ -222,11 +274,14 @@ async function searchReply(cfg, q) {
     degraded = true;
   }
 
-  search.hits = hits;
-  search.q = q;
-  search.at = Date.now();
-  search.page = 0;
-  search.degraded = degraded;
+  view.kind = "search";
+  view.hits = hits;
+  view.q = q;
+  view.at = Date.now();
+  view.page = 0;
+  view.filter = null;
+  view.degraded = degraded;
+  saveView(cfg);
 
   if (!hits.length) return `🔍 「${q}」没有找到相关内容，换个关键词试试。`;
   return renderSearchPage(cfg, q);
@@ -308,7 +363,11 @@ function categoriesOf(cfg, items) {
 }
 
 function renderList(cfg, items, cats, opts = {}) {
-  view.at = Date.now(); // 每次出列表都续期
+  view.kind = "list";
+  view.hits = [];
+  view.q = "";
+  view.at = Date.now();
+  saveView(cfg);
   const all = items;
   const filtered = view.filter
     ? all.filter((it) => (it.category || "（待分类）") === view.filter)
@@ -357,7 +416,7 @@ function introText() {
   return [
     "📌 小红书口播文稿收集",
     "",
-    `作者：Jeckun　｜　版本 ${VERSION}　｜　2026-11-20`,
+    `作者：Jeckun　｜　版本 ${VERSION}　｜　2026-11-26`,
     "",
     "把微信里发来的小红书链接，自动交给「点点」AI 生成口播文案，",
     "存成本地文稿，并建立可翻页、可按分类检索的清单。",
@@ -398,41 +457,41 @@ function handleCommandInner(text, cfg, q, opts = {}) {
     if (!items.length) return "📭 还没有收录任何文稿。";
     view.page = 0;
     view.filter = null;
-    search.at = 0; // 回到清单后，编号按清单解析
-    return renderList(cfg, items, cats);
+    return renderList(cfg, items, cats); // 内部会把 kind 置为 list 并落盘
   }
 
   if (CMD_CATS.test(t)) {
     if (!cats.length) return "📭 还没有分类。";
-    search.at = 0;
     const lines = ["🗂 全部分类", ""];
     for (const c of cats) lines.push(`- ${c.code} ${c.name}（${c.count}）`);
     lines.push("", "回复分类编号（如 G1）查看指定分类文稿清单");
     return lines.join("\n");
   }
 
-  const stale = !view.at || Date.now() - view.at > VIEW_TTL_MS;
   const needListHint = "翻页要先有列表。请先发「清单」（或分类编号，如 G1），再发「下一页」。";
-  const searchFresh = search.at && Date.now() - search.at < VIEW_TTL_MS && search.hits.length;
 
   if (CMD_NEXT.test(t)) {
-    if (searchFresh) {
-      search.page += 1;
-      search.at = Date.now();
-      return renderSearchPage(cfg, search.q);
+    loadView(cfg);
+    if (view.kind === "search" && view.hits.length) {
+      view.page += 1;
+      view.at = Date.now();
+      saveView(cfg);
+      return renderSearchPage(cfg, view.q);
     }
-    if (stale) return needListHint;
+    if (view.kind !== "list") return needListHint;
     view.page += 1;
     return renderList(cfg, items, cats);
   }
 
   if (CMD_PREV.test(t)) {
-    if (searchFresh) {
-      search.page -= 1;
-      search.at = Date.now();
-      return renderSearchPage(cfg, search.q);
+    loadView(cfg);
+    if (view.kind === "search" && view.hits.length) {
+      view.page -= 1;
+      view.at = Date.now();
+      saveView(cfg);
+      return renderSearchPage(cfg, view.q);
     }
-    if (stale) return needListHint;
+    if (view.kind !== "list") return needListHint;
     view.page -= 1;
     return renderList(cfg, items, cats);
   }
@@ -449,18 +508,18 @@ function handleCommandInner(text, cfg, q, opts = {}) {
     return renderList(cfg, items, cats);
   }
 
-  // 回复编号看全文（长文分段，「接着看」看下一段）
+  // 回复编号看全文：编号永远对应「当前列表」（最近一次清单或查询产生的那个）
   const num = (t.match(CMD_READNUM) || [])[1];
   if (num) {
-    loadSearch();
-    // 刚搜索过就优先按搜索结果编号解析，其次才按清单顺序
-    const fromSearch =
-      search.at && Date.now() - search.at < VIEW_TTL_MS && Number(num) <= search.hits.length
-        ? search.hits[Number(num) - 1]
-        : null;
-    const it = fromSearch
-      ? { file: fromSearch.file, title: fromSearch.title, date: fromSearch.date, category: fromSearch.category }
-      : items[Number(num) - 1];
+    loadView(cfg);
+    const idx = Number(num) - 1;
+    let it = null;
+    if (view.kind === "search" && view.hits.length) {
+      if (idx >= 0 && idx < view.hits.length) it = view.hits[idx];
+      if (!it) return `当前列表只有 ${view.hits.length} 条，没有第 ${num} 条。发「Q 关键词」重新查询。`;
+    } else {
+      it = items[idx];
+    }
     if (!it) return `没有第 ${num} 条，发「清单」看看现有编号。`;
     const body = readBody(cfg, it.file);
     if (body === null) return `《${it.title}》的文件读不到，可能已被删除。`;
@@ -529,7 +588,7 @@ function handleCommandInner(text, cfg, q, opts = {}) {
     ].join("\n");
   }
 
-  if (CMD_QUEUE.test(t)) return queueReply(cfg, q);
+  if (CMD_QUEUE.test(t)) return queueReply(cfg, q, opts);
 
   // 全文检索：「Q 选品」/「搜索 亚马逊选品」
   const sm = t.match(CMD_SEARCH);
@@ -556,26 +615,8 @@ function handleCommandInner(text, cfg, q, opts = {}) {
     const parts = ORDER.filter((k) => s[k]).map((k) => `${LABEL[k] || k} ${s[k]}`);
     const handoff = q.handoffCount();
 
-    // 运行标志：暂停 > 执行中 > 静默 > 空闲
-    const rt = opts.runtime || {};
-    const paused = isPaused(cfg.dataDir);
-    let flag;
-    if (paused) {
-      const info = pauseInfo(cfg.dataDir);
-      const when = info?.at
-        ? new Date(info.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" })
-        : "";
-      flag = `⏸ 暂停中（${when} 起，发「继续」恢复）`;
-    } else if (rt.busy) {
-      flag = "🔵 执行中（批次处理中）";
-    } else if (rt.cooldownUntil && Date.now() < rt.cooldownUntil) {
-      const leftMin = Math.max(1, Math.ceil((rt.cooldownUntil - Date.now()) / 60000));
-      flag = `💤 静默（批次间休息，约 ${leftMin} 分钟后继续）`;
-    } else if (q.pendingCount() > 0) {
-      flag = "🔵 执行中（即将开始下一批）";
-    } else {
-      flag = "⚪ 空闲（无待处理）";
-    }
+    // 运行标志与「队列」保持同一套判定，避免两处显示不一致
+    const flag = queueStatusLine(cfg, q, opts.runtime);
 
     const lines = ["📊 队列状态", "", flag, ""];
     lines.push(parts.length ? parts.join(" · ") : "队列为空");
@@ -641,6 +682,10 @@ export function handleCommand(text, cfg, q, opts = {}) {
   if (reply && typeof reply.then === "function") return reply.then(finish);
   return finish(reply);
 }
+
+
+
+
 
 
 

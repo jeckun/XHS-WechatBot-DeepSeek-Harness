@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { isQuietHours } from "./config.mjs";
+import { wellFormed } from "./title.mjs";
 
 export function readDshState(dshHome) {
   try {
@@ -44,6 +45,8 @@ export async function sendWechatText(cfg, text, log, opts = {}) {
   }
 
   const base = String(st.baseUrl || "https://ilinkai.weixin.qq.com").replace(/\/+$/, "");
+  // 最后一道防线：即使上游混进孤立代理项，也只显示 �，不让整条消息被 iLink 拒绝。
+  const safeText = wellFormed(text);
   const body = JSON.stringify({
     msg: {
       from_user_id: "",
@@ -51,7 +54,7 @@ export async function sendWechatText(cfg, text, log, opts = {}) {
       client_id: `xd-${randomBytes(6).toString("hex")}`,
       message_type: 2,
       message_state: 2,
-      item_list: [{ type: 1, text_item: { text } }],
+      item_list: [{ type: 1, text_item: { text: safeText } }],
       context_token: st.contextToken,
     },
     base_info: { channel_version: "clawbot/1.0" },
@@ -67,12 +70,15 @@ export async function sendWechatText(cfg, text, log, opts = {}) {
     const txt = await r.text();
     let j = {};
     try { j = JSON.parse(txt); } catch {}
-    const ok = r.status === 200 && (!j.errcode || j.errcode === 0) && (!j.ret || j.ret === 0);
+    const rets = [j.ret, j.errcode].filter((n) => typeof n === "number");
+    const bad = rets.some((n) => n !== 0);
+    const ok = r.status === 200 && !bad;
     if (!ok) {
-      log?.("notify.failed", { status: r.status, errcode: j.errcode, errmsg: j.errmsg });
-      return { ok: false, reason: "ilink_error", errcode: j.errcode };
+      const tokenStale = rets.includes(-2) || /prepare failed/i.test(String(j.errmsg || ""));
+      log?.("notify.failed", { status: r.status, ret: j.ret, errcode: j.errcode, errmsg: j.errmsg, tokenStale });
+      return { ok: false, reason: tokenStale ? "token_stale" : "ilink_error", ret: j.ret };
     }
-    log?.("notify.sent", { len: text.length });
+    log?.("notify.sent", { len: safeText.length });
     return { ok: true };
   } catch (e) {
     log?.("notify.error", { msg: String(e?.message || e) });

@@ -28,8 +28,27 @@ const recovered = q.recoverStuck();
 if (recovered) log.info("startup.recovered", { rolledBack: recovered });
 
 const useNotify = cfg.notifyEnabled !== false;
-const notify = (text, opts = {}) =>
-  useNotify ? sendWechatText(cfg, text, (e, x) => log.info(e, x), opts) : Promise.resolve({ ok: false });
+/**
+ * 发送微信文本，失败时退避重试。
+ * iLink 在发送过于频繁时会返回 200 + errmsg "invalid request"，立刻重试必然再失败，
+ * 所以这里用指数退避（5s → 20s），而不是毫秒级重试。
+ */
+async function sendWithRetry(text, opts = {}, delays = [5000, 20000]) {
+  if (!useNotify) return { ok: false, reason: "disabled" };
+  const fatal = new Set(["disabled", "quiet_hours", "no_token", "no_context_token", "token_stale"]);
+  let res = await sendWechatText(cfg, text, (e, x) => log.info(e, x), opts);
+  for (const d of delays) {
+    if (res && res.ok) break;
+    if (res && fatal.has(res.reason)) break;
+    log.warn("notify.retry_later", { reason: res && res.reason, waitMs: d });
+    await new Promise((r) => setTimeout(r, d));
+    res = await sendWechatText(cfg, text, (e, x) => log.info(e, x), opts);
+  }
+  if (!res || !res.ok) log.error("notify.give_up", { reason: res && res.reason });
+  return res;
+}
+
+const notify = (text, opts = {}) => sendWithRetry(text, opts);
 
 function lanIp() {
   for (const list of Object.values(networkInterfaces())) {
@@ -92,14 +111,7 @@ function intake() {
         const parts = Array.isArray(resolved) ? resolved : [resolved];
         log.info("msg.command", { head: text.slice(0, 20), parts: parts.length });
         for (let i = 0; i < parts.length; i++) {
-          let res = await sendWechatText(cfg, parts[i], (e, x) => log.info(e, x), { force: true });
-          // 发送超时/失败重试一次：iLink 偶发卡住 20 秒，重试通常能成功
-          if (!res || !res.ok) {
-            log.warn("command.retry_send", { part: i + 1, reason: res && res.reason });
-            await new Promise((r) => setTimeout(r, 1200));
-            res = await sendWechatText(cfg, parts[i], (e, x) => log.info(e, x), { force: true });
-            if (!res || !res.ok) log.error("command.send_failed", { part: i + 1 });
-          }
+          await sendWithRetry(parts[i], { force: true });
           if (i < parts.length - 1) await new Promise((r) => setTimeout(r, 400));
         }
       })();
@@ -225,7 +237,13 @@ async function runBatch() {
         r = { ok: false, errorKind: "ui", errorMsg: String(e?.message || e).slice(0, 200) };
       }
 
-      if (r.ok) {
+      if (r.ok && r.skipped) {
+        // 重复任务：worker 返回 skipped，此时没有 answer，不能走下面的正文分支
+        processed++;
+        q.mark(task.id, STATUS.DONE, { clearError: true });
+        log.info("task.skipped", { id: task.id, title: r.title, reason: r.reason });
+        await notify(`⏭ 已收录过《${r.title}》，跳过`);
+      } else if (r.ok) {
         processed++;
         q.mark(task.id, STATUS.DONE, { outputPath: r.path, clearError: true });
         log.info("task.done", { id: task.id, title: r.title });

@@ -23,7 +23,10 @@ export const DEFAULTS = {
   chromeExecutable: process.env.XHS_CHROME_EXEC || "", // 容器内 /usr/bin/chromium-browser
   headless: false,                // 必须 false：headless 会被小红书风控拦截(300012)
   windowPosition: process.env.XHS_WINDOW_POS || "0,0", // 0,0 才能被 VNC 看到；要隐藏就设 "-32000,-32000"
-  viewport: { width: 1440, height: 900 },
+  viewport: {
+    width: Number(process.env.XHS_VIEWPORT_W || 1280),
+    height: Number(process.env.XHS_VIEWPORT_H || 720),
+  },
   prompt: "文案",                 // 点点提示词
   answerTimeoutSec: 300,          // 等待点点出结果的超时
 

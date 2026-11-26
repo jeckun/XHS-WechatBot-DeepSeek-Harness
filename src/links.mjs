@@ -1,4 +1,5 @@
 // 链接解析：从微信文本里提取 URL，并给出稳定去重键
+import { displayTitle } from "./title.mjs";
 
 /** 从任意文本中抽出第一个小红书相关 URL（含短链/口令混排） */
 export function extractUrl(text) {
@@ -43,5 +44,5 @@ export function titleFromText(text) {
   t = t.replace(TRAILING_RE, "").trim();
   t = t.replace(TAIL_VERB_RE, "").trim();
   t = t.replace(TRAILING_RE, "").trim();
-  return t.length >= 2 ? t.slice(0, 80) : null;
+  return displayTitle(t) || null;
 }

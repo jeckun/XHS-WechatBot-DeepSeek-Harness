@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: xhs-dian:1.40
+    image: xhs-dian:1.48
     container_name: xhs-dian
     restart: unless-stopped
     ports:
@@ -25,6 +25,12 @@ services:
       XHS_HTTP_PORT: "8080"
       # 想要发微信通知设为 1；通知依赖 DSH 的 context_token
       XHS_NOTIFY: "1"
+      # 虚拟屏与视口：固化本次调好的比例（1280x820 / 1280x720）
+      TZ: "Asia/Shanghai"
+      SCREEN_W: "1280"
+      SCREEN_H: "820"
+      XHS_VIEWPORT_W: "1280"
+      XHS_VIEWPORT_H: "720"
       XHS_PUBLIC_URL: "http://192.168.3.5:8080"
       # 1=打开网页版 VNC（默认开），0=关闭
       XHS_VNC: "1"

@@ -1,0 +1,17 @@
+# 只把镜像真正需要的文件送进构建上下文（Dockerfile COPY package.json/node_modules/src/entrypoint）
+.git
+.history
+data
+out
+profile
+profile.*
+.profile*
+docs
+host-tools
+docker/preflight
+tools
+tests
+scripts
+*.md
+.env
+.env.*

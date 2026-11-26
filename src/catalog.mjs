@@ -2,6 +2,7 @@
 // 结构：{ version, updatedAt, items: [{ id, title, file, date, chars, category, classifiedAt }] }
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { isWellFormed } from "./title.mjs";
 
 export function catalogPath(cfg) {
   return join(cfg.outDir, "catalog.json");
@@ -9,7 +10,7 @@ export function catalogPath(cfg) {
 
 export function loadCatalog(cfg) {
   const p = catalogPath(cfg);
-  if (!existsSync(p)) return { version: 1, updatedAt: null, items: [] };
+  if (!existsSync(p)) return { version: 1, updatedAt: null, items: [], categories: [] };
   try {
     const j = JSON.parse(readFileSync(p, "utf8"));
     if (!Array.isArray(j.items)) j.items = [];
@@ -22,11 +23,23 @@ export function loadCatalog(cfg) {
     }
     return j;
   } catch {
-    return { version: 1, updatedAt: null, items: [] };
+    return { version: 1, updatedAt: null, items: [], categories: [] };
+  }
+}
+
+function assertCatalogWellFormed(cat) {
+  for (const it of cat.items || []) {
+    for (const key of ["id", "title", "file", "category"]) {
+      const v = it[key];
+      if (v != null && !isWellFormed(String(v))) {
+        throw new Error(`catalog.${key} 含非法 Unicode（孤立代理项）: ${JSON.stringify(v)}`);
+      }
+    }
   }
 }
 
 export function saveCatalog(cfg, cat) {
+  assertCatalogWellFormed(cat);
   mkdirSync(cfg.outDir, { recursive: true });
   cat.updatedAt = new Date().toISOString();
   writeFileSync(catalogPath(cfg), JSON.stringify(cat, null, 2) + "\n", "utf8");
@@ -34,7 +47,7 @@ export function saveCatalog(cfg, cat) {
 }
 
 /** 新增或更新一条；category 留空表示待人工/助手补分类 */
-export function upsertItem(cfg, { title, file, date, chars, category = null, collectedAt = null }) {
+export function upsertItem(cfg, { title, file, date, chars, category = null, collectedAt = null, noteId = null }) {
   const cat = loadCatalog(cfg);
   const id = file.replace(/\.md$/, "");
   const prev = cat.items.find((it) => it.id === id);
@@ -47,6 +60,7 @@ export function upsertItem(cfg, { title, file, date, chars, category = null, col
     category: category ?? prev?.category ?? null,
     classifiedAt: category ? new Date().toISOString() : prev?.classifiedAt ?? null,
     collectedAt: collectedAt ?? prev?.collectedAt ?? new Date().toISOString(),
+    noteId: noteId ?? prev?.noteId ?? null,
   };
   if (item.category && !cat.categories.some((c) => c.name === item.category)) {
     cat.categories.push({ code: `G${cat.categories.length + 1}`, name: item.category });

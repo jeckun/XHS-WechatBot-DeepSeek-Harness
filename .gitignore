@@ -2,6 +2,7 @@ node_modules/
 data/
 out/
 profile/
+profile.*/
 .profile*/
 config.json
 .env
