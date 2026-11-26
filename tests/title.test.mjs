@@ -15,6 +15,7 @@ import {
   validateStem,
   wellFormed,
 } from "../src/title.mjs";
+import { stripPreamble } from "../src/clean-out.mjs";
 
 const ONLY = /^[\p{L}\p{N}]+$/u;
 
@@ -75,6 +76,21 @@ test("titleFromAnswer 跳过开场白，生成 30 字内简单标题", () => {
   assert.ok(Array.from(t).length <= 30);
   assert.equal(ONLY.test(t), true);
   assert.match(titleFromAnswer("", "6b0267df000000002b010b05"), /^未命名笔记6b0267df$/);
+});
+
+test("titleFromAnswer 跳过点点模板句", () => {
+  const t = titleFromAnswer(
+    "视频里的完整口播文案如下：\n\n完整口播文案\n\n各位老板一定要注意了啊，全球最顶尖的AI公司之一Anthropic，罕见地把内部数据摊开了。",
+    "6b0267df000000002b010b05",
+  );
+  assert.equal(t, "全球最顶尖的AI公司之一Anthropic");
+});
+
+test("stripPreamble 去掉点点模板行", () => {
+  assert.equal(
+    stripPreamble("视频里的完整口播文案如下：\n\n完整口播文案\n\n正文第一段\n正文第二段"),
+    "正文第一段\n正文第二段",
+  );
 });
 
 test("fallbackTitle 只含文字/数字", () => {

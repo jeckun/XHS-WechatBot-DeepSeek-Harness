@@ -109,7 +109,7 @@ export function titleFromAnswer(answer, noteId = "") {
     .split(/[。！？!?\n，,：:；;]+/u)
     .map((s) => s.replace(/\s+/g, " ").trim())
     .filter(Boolean);
-  const intro = /^(大家好|哈喽|hello|hi|我是[^，。！？\s]{0,20}|欢迎|这期视频|本期视频|我们来看)/i;
+  const intro = /^(大家好|哈喽|hello|hi|我是[^，。！？\s]{0,20}|欢迎|这期视频|本期视频|我们来看|各位老板|视频里的完整口播文案如下|完整口播文案|口播文案如下|以下是)/i;
   const picked =
     clauses.find((s) => !intro.test(s) && countLettersNumbers(s) >= 6) ||
     clauses.find((s) => countLettersNumbers(s) >= 6) ||
@@ -117,7 +117,7 @@ export function titleFromAnswer(answer, noteId = "") {
   let title = onlyLettersNumbers(picked);
   if (!title) {
     const noIntro = text.replace(
-      /^(大家好|哈喽|hello|hi|我是[^，。！？\s]{0,20}|欢迎|这期视频|本期视频|我们来看)[，。！？\s]*/i,
+      /^(大家好|哈喽|hello|hi|我是[^，。！？\s]{0,20}|欢迎|这期视频|本期视频|我们来看|各位老板|视频里的完整口播文案如下|完整口播文案|口播文案如下|以下是)[，。！？\s]*/i,
       "",
     );
     title = onlyLettersNumbers(noIntro);

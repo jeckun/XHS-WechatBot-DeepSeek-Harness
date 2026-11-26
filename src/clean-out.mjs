@@ -6,7 +6,7 @@ export function stripPreamble(body) {
   const isWrapper = (l) => {
     const t = l.trim();
     if (!t) return true; // 吃掉前置空行
-    if (/视频口播文稿|口播文稿整理|整理好了|直接复制|断句|术语做了校正|语音识别/.test(t)) return true;
+    if (/视频口播文稿|视频里的完整口播文案|完整口播文案|口播文案如下|口播文稿整理|整理好了|直接复制|断句|术语做了校正|语音识别/.test(t)) return true;
     if (/｜口播文稿$/.test(t) || /\|口播文稿$/.test(t)) return true;
     if (t === "复制") return true;
     return false;
