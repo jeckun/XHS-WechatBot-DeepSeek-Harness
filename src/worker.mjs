@@ -11,6 +11,7 @@ import {
   isUsableTitle,
   matchKey,
   normalizeTitle,
+  onlyLettersNumbers,
   titleFromAnswer,
   uniqueStem,
   validateStem,
@@ -200,9 +201,12 @@ async function pickNoteInDian(page, titleKey, requireFirst = false, log = null, 
     }),
   );
 
-  // 没有 titleKey 时只能相信“刚访问的笔记排第一”，选第一张卡片并记录。
-  const hit = titleKey ? cards.find((c) => c.text.includes(titleKey)) : cards[0];
-  const firstIsTarget = titleKey ? !!(cards[0] && cards[0].text.includes(titleKey)) : !!cards[0];
+  // 卡片标题与 titleKey 都可能带标点/空格；比较前统一只留文字/数字，
+  // 否则 "19岁靠AI+3D打印，4步" 这种标题会被切成对不上的片段。
+  const norm = (s) => onlyLettersNumbers(s);
+  const keyNorm = norm(titleKey);
+  const hit = keyNorm ? cards.find((c) => norm(c.text).includes(keyNorm)) : cards[0];
+  const firstIsTarget = keyNorm ? !!(cards[0] && norm(cards[0].text).includes(keyNorm)) : !!cards[0];
 
   if (requireFirst && !firstIsTarget) {
     await page.locator(".xhs-ai-note-import-modal__close").first().click({ timeout: 5000 }).catch(() => {});

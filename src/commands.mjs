@@ -248,6 +248,26 @@ function renderSearchPage(cfg, q) {
   return out.join("\n");
 }
 
+/** 检索结果统一用清单标题/文件：旧索引里的长 H1 标题、旧文件名都在这里收口。 */
+function normalizeSearchHits(cfg, hits) {
+  const items = loadCatalog(cfg).items;
+  const byFile = new Map(items.map((it) => [it.file, it]));
+  const out = [];
+  for (const h of hits || []) {
+    const it = byFile.get(h.file);
+    const title = displayTitle(it?.title || h.title) || String(it?.title || h.title || "").trim();
+    if (!h.file || !title) continue;
+    out.push({
+      ...h,
+      file: it?.file || h.file,
+      title,
+      date: it?.date || h.date,
+      category: it?.category || h.category,
+    });
+  }
+  return out;
+}
+
 /** 走宿主机本地检索服务；不通就退回本地 bigram（无向量，但可用） */
 async function searchReply(cfg, q) {
   let hits = null;
@@ -273,6 +293,7 @@ async function searchReply(cfg, q) {
     hits = fallbackSearch(cfg, q, SEARCH_MAX);
     degraded = true;
   }
+  hits = normalizeSearchHits(cfg, hits);
 
   view.kind = "search";
   view.hits = hits;

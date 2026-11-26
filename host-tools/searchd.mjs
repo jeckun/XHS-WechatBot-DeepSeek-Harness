@@ -66,9 +66,11 @@ function loadCatalog() {
   }
 }
 
-function parseDoc(file) {
+function parseDoc(file, item) {
   const raw = readFileSync(join(OUT_DIR, file), "utf8");
-  const title = (raw.match(/^#\s+(.+)$/m) || [])[1]?.trim() || file.replace(/\.md$/, "");
+  const h1 = (raw.match(/^#\s+(.+)$/m) || [])[1]?.trim() || file.replace(/\.md$/, "");
+  // 清单标题优先：H1 可能是整段正文，直接进索引会把搜索列表撑爆。
+  const title = String(item?.title || "").trim() || h1;
   const at = (raw.match(/抓取：(\S+)/) || [])[1] || null;
   const body = raw.split(/^---\s*$/m).slice(1).join("---").trim();
   return { title, body, date: at ? at.slice(0, 10) : new Date().toISOString().slice(0, 10) };
@@ -90,12 +92,12 @@ async function scanOnce(force = false) {
       } catch {
         continue;
       }
-      const { title, body, date } = parseDoc(file);
+      const item = cat.get(file);
+      const { title, body, date } = parseDoc(file, item);
       const hash = hashText(body);
       const prev = db.prepare("SELECT id, hash, chunk_n, embedded_n FROM docs WHERE file=?").get(file);
       if (!force && prev && prev.hash === hash && prev.chunk_n > 0 && prev.embedded_n === prev.chunk_n) continue;
 
-      const item = cat.get(file);
       const docId = upsertDoc(db, {
         file,
         title,

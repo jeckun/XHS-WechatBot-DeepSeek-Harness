@@ -2,6 +2,10 @@
 
 > 状态：**已实施**（2026-11-26，镜像 `xhs-dian:1.48`）。
 >
+> 2026-11-26 13:40 已完成**全量迁移**：`out/` 145 篇中 107 个含标点/emoji/`…` 的文件名
+> 全部改为纯文字/数字，并同步 `catalog.json`、队列 `output_path`、`reader.json`、
+> `view.json` 和检索索引。备份在 `data/migration-backup-*`。
+>
 > 背景：2026-11-26 08:09 一次标题清理按 UTF-16 截断，把 🔥 切成半个代理项；
 > `catalog.json` 里出现孤立代理项，iLink 对含该标题的「清单」「G7」返回
 > `invalid request`，整条回复发不出去。
@@ -151,7 +155,7 @@ untitled, 未命名, 未知, unknown, null, undefined, -, …, ...
    - 先尝试正文标题；仍失败则用兜底标题；
    - 兜底仍失败 → 任务记 `permanent` 失败，**不写任何坏数据**。
 8. `catalog.saveCatalog` 保存前再校验一次“合法 Unicode/JSON”，
-   但**不**用新文件名规则去否定历史 145 篇（历史文件名允许 emoji/`…`）。
+   但**不**用新文件名规则去否定历史条目（历史 145 篇已迁移，保留兼容）。
 
 **最后一道防线**：`notifier.sendWechatText` 在 JSON 序列化前对整条文本做 `toWellFormed()`。
 它不能替代源头清洗，但能保证“即使混进半个字符，也只是显示 `�`，不会整条发不出去”。
