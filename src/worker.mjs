@@ -1,5 +1,6 @@
 // 单任务处理：笔记 → 点点 → 口播文案
 import { writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { DEFAULT_PROMPT } from "./config.mjs";
 import { stripPreamble } from "./clean-out.mjs";
 import { upsertItem, loadCatalog } from "./catalog.mjs";
 import { classify } from "./classify.mjs";
@@ -23,6 +24,13 @@ const AI_CHAT = "https://www.xiaohongshu.com/ai_chat";
 // 只认"配额用完"的明确说法。之前带 "上限"/"稍后再试" 之类泛词，
 // 页面正文里随便一句"字数上限"就会被误判成配额用完，导致明明能采却被顺延。
 const QUOTA_RE = /今日(的)?(对话)?次数(已)?用完|次数已用完|对话次数已用完|请明日再试|明天再来|今日额度已用完/;
+
+// 点点回答末尾的“猜你想问”按钮文字：本身是页面 UI，不是口播正文。
+// 这些句子通常很短、没有句末标点，且以动作开头，比如“帮我精简到60秒以内”。
+const SUGGEST_START =
+  /^(帮我|帮我把|请帮我|给我|再帮我|再写|根据|基于|用这个|改写成|给这|这段|这篇|这个视频|能不能|可以帮|能否|继续帮我)/;
+const SUGGEST_HINT =
+  /(文案|口播|标题|笔记|改写|精简|润色|压缩|提炼|版本|封面|卖点|提纲|配文|逐字稿|朋友圈|英文|邮件|脚本|字幕|模板|规则|风格|节奏)/;
 
 /** 把页面正文里的错误信息归类 */
 export async function classifyPageError(page) {
@@ -63,6 +71,25 @@ export function cleanAnswer(raw) {
     while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
   }
 
+  // 再去掉不带问号的推荐问题（“帮我精简到60秒以内”这类 UI 按钮文字）
+  let removedSuggest = 0;
+  while (kept.length && removedSuggest < 4) {
+    const last = kept[kept.length - 1].trim();
+    if (!last) { kept.pop(); continue; }
+    const chars = Array.from(last).length;
+    const isSuggestion =
+      last === "继续" ||
+      /^回答\s*\d+\s*个问题$/.test(last) ||
+      (chars <= 40 &&
+        !/[。！？!?]$/.test(last) &&
+        SUGGEST_START.test(last) &&
+        (SUGGEST_HINT.test(last) || chars <= 24));
+    if (!isSuggestion) break;
+    kept.pop();
+    removedSuggest++;
+    while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
+  }
+
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
@@ -85,7 +112,7 @@ async function findChatInput(page) {
 
 /**
  * 开一个全新的点点对话。
- * 目的：点点对话框每篇都应该干净——只包含"这一篇的笔记卡片 + 一句「文案」"，
+ * 目的：点点对话框每篇都应该干净——只包含"这一篇的笔记卡片 + 一句提示词"，
  * 不能把前面几十篇的问答都留在上下文里（会串味、也会显得很乱）。
  */
 export async function startNewChat(page, log, tag = "") {
@@ -168,7 +195,7 @@ async function pickNoteInDian(page, titleKey, requireFirst = false, log = null, 
   await page.goto(AI_CHAT, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForTimeout(4000);
 
-  // 每篇都在全新对话里上传：对话框只留这一篇的卡片 + 一句「文案」
+  // 每篇都在全新对话里上传：对话框只留这一篇的卡片 + 一句提示词
   await startNewChat(page, log, tag);
 
   await page.locator("button.ai-input-action-btn").first().click({ timeout: 15000 });
@@ -342,7 +369,7 @@ export async function processTask(page, task, cfg, log, q) {
   const ta = await findChatInput(page);
   if (!ta) return { ...result, errorKind: "permanent", errorMsg: "找不到可用的输入框（textarea 全都不可见）" };
   await ta.click({ timeout: 15000 });
-  await ta.fill(cfg.prompt || "文案");
+  await ta.fill(cfg.prompt || DEFAULT_PROMPT);
   await page.waitForTimeout(500);
 
   // 提交：先点发送按钮；按钮可能因框架状态没变而点不动，退回回车键发送

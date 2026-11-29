@@ -75,7 +75,7 @@ try {
     // 3) 发送
     const ta = page.locator('textarea:not([aria-hidden="true"])').last();
     await ta.click();
-    await ta.fill("文案");
+    await ta.fill("修正同音错别字，数字读音的用数值，按语义上下文更正行业英文缩写，最后输出口播文案，仅输出口播文稿");
     await page.waitForTimeout(500);
     await page.locator(".bottom-box-right-submit-button").first().click();
     log({ ev: "sent" });

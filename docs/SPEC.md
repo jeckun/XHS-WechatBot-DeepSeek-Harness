@@ -55,7 +55,16 @@ pending → processing → done
 2. 切 `https://www.xiaohongshu.com/ai_chat`
 3. `button.ai-input-action-btn` → `.ai-input-action-dropdown .dropdown-item`（上传笔记）
 4. `.xhs-ai-note-import-modal__tab`（历史浏览）→ **按标题匹配卡片** → `.xhs-ai-note-import-modal__btn`（导入）
-5. `textarea:not([aria-hidden="true"])` 填「文案」→ `.bottom-box-right-submit-button`
+5. `textarea:not([aria-hidden="true"])` 填提示词 → `.bottom-box-right-submit-button`
+
+提示词默认值见 `src/config.mjs` 的 `DEFAULT_PROMPT`：
+
+```
+修正同音错别字，数字读音的用数值，按语义上下文更正行业英文缩写，最后输出口播文案，仅输出口播文稿
+```
+
+即：点点先按笔记生成口播稿，再纠正语音识别造成的同音错别字、把读出来的数字写成数值、
+按语义还原行业英文缩写（如 ASIN、ROI 之类），最后只输出口播文稿（不要修改说明）。
 
 结果：`.ai-message-finished` 最后一个节点的 `innerText`。
 

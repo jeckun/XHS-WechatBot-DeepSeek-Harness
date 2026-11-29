@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: xhs-dian:1.48
+    image: xhs-dian:1.49
     container_name: xhs-dian
     restart: unless-stopped
     ports:

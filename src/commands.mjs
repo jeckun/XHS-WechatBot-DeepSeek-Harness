@@ -8,7 +8,7 @@ import { isPaused, pauseInfo, setPaused } from "./gate.mjs";
 import { openSearchDb, searchKeyword, rrf, groupByDoc } from "./search.mjs";
 import { existsSync } from "node:fs";
 
-const VERSION = "1.48";
+const VERSION = "1.49";
 const PAGE_SIZE = 7;
 const TOP_CATS = 3; // 清单里默认只展示数量最多的 3 个分类
 const DIVIDER = "━━━━━━━━━━━━━━";

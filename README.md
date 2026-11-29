@@ -174,6 +174,14 @@ node src/cli.mjs search 选品         # 命令行试检索
 | `XHS_VNC` | 容器内设为 `1` 开启网页版 VNC，`0` 关闭 |
 | `XHS_SEARCH_URL` | 检索服务地址，容器默认 `http://host.docker.internal:7788` |
 
+点点提示词不在环境变量表里，默认值是 `src/config.mjs` 的 `DEFAULT_PROMPT`：
+
+```text
+修正同音错别字，数字读音的用数值，按语义上下文更正行业英文缩写，最后输出口播文案，仅输出口播文稿
+```
+
+本机运行可用 `config.json` 的 `prompt` 覆盖；Docker 运行需重建镜像（或在容器内放 `config.json`），改完重启服务才生效。
+
 常用命令：
 
 ```powershell

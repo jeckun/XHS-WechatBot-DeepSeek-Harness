@@ -7,6 +7,14 @@ import { homedir } from "node:os";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HOME = process.env.USERPROFILE || process.env.HOME || homedir();
 
+/**
+ * 提交给「点点」的提示词（唯一来源，勿在别处另写一份）。
+ * 点点先按笔记生成口播稿，再纠正同音错别字、把读出来的数字写成数值、
+ * 按上下文还原行业英文缩写，最后只输出口播文稿（不要修改说明）。
+ */
+export const DEFAULT_PROMPT =
+  "修正同音错别字，数字读音的用数值，按语义上下文更正行业英文缩写，最后输出口播文案，仅输出口播文稿";
+
 export const DEFAULTS = {
   dataDir: join(ROOT, "data"),
   profileDir: join(ROOT, "profile"),
@@ -27,7 +35,7 @@ export const DEFAULTS = {
     width: Number(process.env.XHS_VIEWPORT_W || 1280),
     height: Number(process.env.XHS_VIEWPORT_H || 720),
   },
-  prompt: "文案",                 // 点点提示词
+  prompt: DEFAULT_PROMPT,           // 点点提示词（见上方 DEFAULT_PROMPT）
   answerTimeoutSec: 300,          // 等待点点出结果的超时
 
   // 运行循环
