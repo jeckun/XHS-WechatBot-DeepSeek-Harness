@@ -4,8 +4,7 @@
 // - 每批最多 batchSize 条，之后静默 batchCooldownMin 分钟
 // - 队列空则休眠，等新消息
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
-import { networkInterfaces } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { loadConfig } from "./config.mjs";
 import { createLogger } from "./log.mjs";
 import { openQueue, STATUS } from "./queue.mjs";
@@ -16,6 +15,7 @@ import { ensureLogin } from "./auth.mjs";
 import { processTask, startNewChat } from "./worker.mjs";
 import { sendWechatText } from "./notifier.mjs";
 import { createQrServer } from "./httpqr.mjs";
+import { loadHttpToken } from "./http-auth.mjs";
 import { acquireLock } from "./lock.mjs";
 import { handleCommand } from "./commands.mjs";
 import { isPaused, pauseInfo } from "./gate.mjs";
@@ -23,6 +23,21 @@ import { isPaused, pauseInfo } from "./gate.mjs";
 const cfg = loadConfig();
 const log = createLogger(join(cfg.dataDir, "logs"));
 const q = openQueue(join(cfg.dataDir, "queue.db"));
+const httpToken = loadHttpToken(cfg.dataDir);
+
+// 扫码页地址：默认本机 127.0.0.1；只有显式配了 XHS_PUBLIC_URL 才走局域网地址
+function qrBase() {
+  if (cfg.publicUrl) return cfg.publicUrl.replace(/\/+$/, "");
+  const host = cfg.httpHost === "0.0.0.0" ? "127.0.0.1" : cfg.httpHost;
+  return `http://${host}:${cfg.httpPort}`;
+}
+const qrUrl = `${qrBase()}/qr?t=${encodeURIComponent(httpToken)}`;
+const qrUrlFile = join(cfg.dataDir, "qr-url.txt");
+try {
+  writeFileSync(qrUrlFile, `${qrUrl}\n`, { mode: 0o600 });
+} catch (e) {
+  log.warn("qr.url_file_failed", { msg: String(e?.message || e).slice(0, 120) });
+}
 
 const recovered = q.recoverStuck();
 if (recovered) log.info("startup.recovered", { rolledBack: recovered });
@@ -50,15 +65,6 @@ async function sendWithRetry(text, opts = {}, delays = [5000, 20000]) {
 
 const notify = (text, opts = {}) => sendWithRetry(text, opts);
 
-function lanIp() {
-  for (const list of Object.values(networkInterfaces())) {
-    for (const ni of list || []) {
-      if (ni.family === "IPv4" && !ni.internal) return ni.address;
-    }
-  }
-  return "127.0.0.1";
-}
-
 const tail = createTail({
   file: cfg.rawDebugPath,
   stateFile: cfg.tailStatePath,
@@ -75,7 +81,6 @@ let pausedLogged = false;
 let quotaBackoffUntil = 0; // 真配额用完后的退避期，避免顺延→重排空转
 let cooldownUntil = 0;
 let lastQrNotify = 0;
-let qrUrl = "";
 
 async function ensureBrowser() {
   if (ctx && page) return { ctx, page };
@@ -100,7 +105,6 @@ function intake() {
 
     // 指令（清单/状态/帮助）优先处理，不当作链接
     const reply = handleCommand(text, cfg, q, {
-      baseUrl: qrUrl.replace(/\/qr$/, ""),
       runtime: { busy, cooldownUntil },
     });
     if (reply) {
@@ -122,7 +126,7 @@ function intake() {
     if (!url || !isXhsUrl(url)) {
       // 超出服务边界：不丢弃，转交助手
       const id = q.enqueueHandoff({ rawText: text, from: rec?.from_user_id || "" });
-      log.info("msg.handoff", { id, head: text.slice(0, 30), pending: q.handoffCount() });
+      log.info("msg.handoff", { id, len: text.length, pending: q.handoffCount() });
       void notify(
         `📨 这条不在采集范围内，已转交给助手处理：\n「${text.slice(0, 40)}」\n（回复助手即可继续）`,
         { force: true },
@@ -147,46 +151,20 @@ function intake() {
   }
 }
 
-/** 调试：把当前浏览器页面状态 dump 给 /debug/* 接口（排查点点对话框用） */
-async function inspectPage(kind, params = new URLSearchParams()) {
-  if (!page) return { error: "浏览器未启动" };
-  if (kind === "eval") {
-    // 只允许本机调试：执行一小段 JS 并回传结果（排查 DOM 用）
-    const code = params.get("code") || "";
-    if (!code) return { error: "缺少 code" };
-    return { result: await page.evaluate(code) };
-  }
-  if (kind === "text") {
-    const text = await page.evaluate(() => document.body.innerText || "");
-    return { url: page.url(), length: text.length, text: text.slice(0, 4000) };
-  }
-  if (kind === "chat") {
-    return await page.evaluate(() => {
-      const pick = (sel, n) =>
-        Array.from(document.querySelectorAll(sel))
-          .slice(0, n)
-          .map((e) => ({
-            cls: String(e.className || "").slice(0, 90),
-            txt: (e.innerText || e.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 50),
-          }))
-          .filter((x) => x.txt || x.cls);
-      return {
-        url: location.href,
-        buttons: pick('button,[role="button"],[class*="btn"],[class*="icon"]', 80),
-        chatish: pick('[class*="chat"],[class*="conversation"],[class*="session"]', 60),
-        inputs: pick("textarea,input", 20),
-      };
-    });
-  }
-  return { kinds: ["text", "chat"], url: page.url() };
-}
-
 async function onQr(qrPath) {
   try { server.setQr(readFileSync(qrPath)); } catch {}
   const now = Date.now();
   if (now - lastQrNotify > cfg.qrResendMin * 60_000) {
     lastQrNotify = now;
-    await notify(`⚠️ 小红书登录已失效，请点开扫码：\n${qrUrl}`);
+    if (cfg.publicUrl) {
+      // 局域网模式：链接带令牌，手机可直接打开
+      await notify(`⚠️ 小红书登录已失效，请点开扫码：\n${qrUrl}`);
+      log.info("qr.notified", { mode: "url" });
+    } else {
+      // 仅本机模式：不把令牌放进微信，提示在电脑上打开
+      await notify("⚠️ 小红书登录已失效，请在电脑运行「node src/cli.mjs url」打开扫码页。");
+      log.info("qr.notified", { mode: "cli" });
+    }
   }
 }
 
@@ -202,10 +180,15 @@ async function runBatch() {
     page = b.page;
 
     if (!server) {
-      server = createQrServer({ port: cfg.httpPort, log: (e, x) => log.info(e, x), outDir: cfg.outDir, inspect: inspectPage });
-      await server.listen();
-      qrUrl = cfg.publicUrl ? cfg.publicUrl.replace(/\/+$/, "") + "/qr" : `http://${lanIp()}:${cfg.httpPort}/qr`;
-      log.info("http.ready", { qrUrl });
+      server = createQrServer({
+        port: cfg.httpPort,
+        host: cfg.httpHost,
+        token: httpToken,
+        log: (e, x) => log.info(e, x),
+        outDir: cfg.outDir,
+      });
+      const httpPort = await server.listen();
+      log.info("http.ready", { port: httpPort, host: cfg.httpHost, qrUrlFile });
     }
 
     const ok = await ensureLogin(
@@ -359,11 +342,18 @@ function tick() {
 async function main() {
   lock = acquireLock(join(cfg.dataDir, "worker.lock"), (e, x) => log.info(e, x));
 
-  server = createQrServer({ port: cfg.httpPort, log: (e, x) => log.info(e, x), outDir: cfg.outDir, inspect: inspectPage });
-  await server.listen();
-  qrUrl = cfg.publicUrl ? cfg.publicUrl.replace(/\/+$/, "") + "/qr" : `http://${lanIp()}:${cfg.httpPort}/qr`;
+  server = createQrServer({
+    port: cfg.httpPort,
+    host: cfg.httpHost,
+    token: httpToken,
+    log: (e, x) => log.info(e, x),
+    outDir: cfg.outDir,
+  });
+  const httpPort = await server.listen();
   log.info("service.start", {
-    qrUrl,
+    httpPort,
+    httpHost: cfg.httpHost,
+    qrUrlFile,
     pending: q.pendingCount(),
     batchSize: cfg.batchSize,
     cooldownMin: cfg.batchCooldownMin,

@@ -68,6 +68,15 @@ pending → processing → done
 
 结果：`.ai-message-finished` 最后一个节点的 `innerText`。
 
+## HTTP 暴露面（v1.50 起）
+
+- 默认只监听 `127.0.0.1`；Docker 端口也只映射到宿主机回环地址。
+- 扫码页、`/docs`、`/status`、`/qr.png` 等所有路由都要求访问令牌；令牌存 `data/http-token`，首次访问用 `?t=` 换 HttpOnly cookie 后跳转去掉令牌。
+- `/debug/*` 全部移除（包括可在登录态页面执行 JS 的 `/debug/eval`）；`/doc/:id` 只接受 catalog 里的 id，不再回退拼路径。
+- `/refresh` 只允许 POST；未授权请求有 10 次/5 分钟/IP 限速；页面带 CSP、`X-Frame-Options`、`Referrer-Policy` 等响应头。
+- 网页版 VNC 默认关闭；开启时 x11vnc 只监听容器回环，Compose 也只映射宿主机 `127.0.0.1`。
+- 局域网访问必须显式开启：`XHS_HTTP_HOST=0.0.0.0`、Compose 端口改回 `"8080:8080"`、设置 `XHS_PUBLIC_URL`；此时微信登录通知里的链接带令牌。
+
 ## 已知陷阱
 
 - **两个 `textarea[placeholder="发消息..."]`**：第一个 `aria-hidden="true"` 是隐藏搜索框，点到会卡 30 秒。必须用 `:not([aria-hidden="true"])`。

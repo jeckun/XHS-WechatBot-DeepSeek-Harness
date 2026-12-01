@@ -22,7 +22,7 @@ export const DEFAULTS = {
 
   // 消息来源（只读 DSH 插件写的调试日志，绝不写、不轮询 iLink）
   rawDebugPath: join(HOME, ".dsh", "clawbot", "raw-debug.jsonl"),
-  tailStatePath: join(ROOT, "data", "tail-state.json"),
+  tailStatePath: "",      // 留空则由 loadConfig 放到 dataDir 下，跟随 XHS_DATA_DIR 走
   pollSec: 5,             // 空闲时检查新消息的间隔（秒）
   fromStart: false,       // 首次启动是否从头读；false = 只处理启动后的新消息
 
@@ -58,8 +58,9 @@ export const DEFAULTS = {
   // 通知（只读 DSH 的 state.json，绝不轮询 iLink）
   dshHome: join(HOME, ".dsh"),
   notifyEnabled: true,
+  httpHost: process.env.XHS_HTTP_HOST || "127.0.0.1", // 默认只监听本机；要在局域网访问必须显式改
   httpPort: 8080,          // 扫码页端口
-  publicUrl: process.env.XHS_PUBLIC_URL || "", // 扫码页对外地址（容器内用宿主机 IP）
+  publicUrl: process.env.XHS_PUBLIC_URL || "", // 扫码页对外地址（局域网模式才需要）
 
   // 重试
   maxUiRetries: 2,
@@ -84,7 +85,10 @@ export function loadConfig(overrides = {}) {
   if (process.env.XHS_POLL_SEC) env.pollSec = Number(process.env.XHS_POLL_SEC);
   if (process.env.XHS_NOTIFY) env.notifyEnabled = process.env.XHS_NOTIFY === "1";
   if (process.env.XHS_HTTP_PORT) env.httpPort = Number(process.env.XHS_HTTP_PORT);
-  return { ...DEFAULTS, ...fileCfg, ...env, ...overrides };
+  if (process.env.XHS_HTTP_HOST) env.httpHost = process.env.XHS_HTTP_HOST;
+  const merged = { ...DEFAULTS, ...fileCfg, ...env, ...overrides };
+  if (!merged.tailStatePath) merged.tailStatePath = join(merged.dataDir, "tail-state.json");
+  return merged;
 }
 
 /** 当前是否处于静默时段（不发主动消息） */

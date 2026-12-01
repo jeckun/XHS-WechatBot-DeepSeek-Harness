@@ -3,7 +3,6 @@
 // 用法：node src/run.mjs [--once] [--max N]
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { networkInterfaces } from "node:os";
 import { loadConfig } from "./config.mjs";
 import { createLogger } from "./log.mjs";
 import { openQueue, STATUS } from "./queue.mjs";
@@ -12,6 +11,7 @@ import { ensureLogin } from "./auth.mjs";
 import { processTask } from "./worker.mjs";
 import { sendWechatText } from "./notifier.mjs";
 import { createQrServer } from "./httpqr.mjs";
+import { loadHttpToken } from "./http-auth.mjs";
 import { acquireLock } from "./lock.mjs";
 
 const args = process.argv.slice(2);
@@ -27,14 +27,12 @@ const recovered = q.recoverStuck();
 if (recovered) log.info("startup.recovered", { rolledBack: recovered });
 
 const useNotify = cfg.notifyEnabled !== false;
+const httpToken = loadHttpToken(cfg.dataDir);
 
-function lanIp() {
-  for (const list of Object.values(networkInterfaces())) {
-    for (const ni of list || []) {
-      if (ni.family === "IPv4" && !ni.internal) return ni.address;
-    }
-  }
-  return "127.0.0.1";
+function qrBase() {
+  if (cfg.publicUrl) return cfg.publicUrl.replace(/\/+$/, "");
+  const host = cfg.httpHost === "0.0.0.0" ? "127.0.0.1" : cfg.httpHost;
+  return `http://${host}:${cfg.httpPort}`;
 }
 
 async function notify(text) {
@@ -50,12 +48,10 @@ const startedAt = Date.now();
 async function main() {
   lock = acquireLock(join(cfg.dataDir, "worker.lock"), (e, x) => log.info(e, x));
 
-  server = createQrServer({ port: cfg.httpPort, log: (e, x) => log.info(e, x) });
+  server = createQrServer({ port: cfg.httpPort, host: cfg.httpHost, token: httpToken, log: (e, x) => log.info(e, x), outDir: cfg.outDir });
   await server.listen();
-  const qrUrl = cfg.publicUrl
-    ? cfg.publicUrl.replace(/\/+$/, "") + "/qr"
-    : `http://${lanIp()}:${cfg.httpPort}/qr`;
-  log.info("http.ready", { qrUrl });
+  const qrUrl = `${qrBase()}/qr?t=${encodeURIComponent(httpToken)}`;
+  log.info("http.ready", { qrBase: qrBase() });
 
   const pending = q.pendingCount();
   log.info("run.start", { pending, batchSize: maxOverride ?? cfg.batchSize });
@@ -81,7 +77,11 @@ async function main() {
       const now = Date.now();
       if (now - lastQrNotify > cfg.qrResendMin * 60_000 || lastQrNotify === 0) {
         lastQrNotify = now;
-        await notify(`⚠️ 小红书登录已失效，请点开扫码：\n${qrUrl}`);
+        await notify(
+          cfg.publicUrl
+            ? `⚠️ 小红书登录已失效，请点开扫码：\n${qrUrl}`
+            : "⚠️ 小红书登录已失效，请在电脑运行「node src/cli.mjs url」打开扫码页。",
+        );
       }
     },
     () => server.needsRefresh(),
@@ -134,7 +134,11 @@ async function main() {
         (e, x) => log.info(e, x),
         async (p) => {
           try { server.setQr(readFileSync(p)); } catch {}
-          await notify(`⚠️ 处理中途登录失效，请点开扫码：\n${qrUrl}`);
+          await notify(
+      cfg.publicUrl
+        ? `⚠️ 处理中途登录失效，请点开扫码：\n${qrUrl}`
+        : "⚠️ 处理中途登录失效，请在电脑运行「node src/cli.mjs url」打开扫码页。",
+    );
         },
         () => server.needsRefresh(),
       );

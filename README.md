@@ -17,7 +17,7 @@
 - **全文检索**：发送 `Q 选品` 之类口令，按正文内容检索文稿。关键词与语义双路召回，向量模型在宿主机本地运行，检索不联网。
 - **微信阅读**：查看清单、分类筛选、翻页，回复编号阅读全文；长文按段落分段推送，用「接着看」续读。
 - **队列控制**：随时发「暂停」/「继续」启停采集，发「队列」查看新增与顺延合并后的执行顺序。
-- **过程可见**：容器内浏览器画面可通过网页版 VNC 实时查看，便于观察采集卡在哪一步。
+- **过程可见**：容器内浏览器画面可通过网页版 VNC 查看（默认关闭，排查时再开），便于观察采集卡在哪一步。
 - **后续规划**：在现有清单、分类和检索的基础上，继续完善个人知识库（如相关推荐、问答式检索）。
 
 ## 工作原理
@@ -56,7 +56,7 @@ npm ci
 node src/service.mjs
 ```
 
-启动后，在微信中给 Bot 发送**文字形式**的小红书链接。首次处理需要登录时，打开日志中的扫码页，用小红书扫码登录。直接转发卡片目前不支持，请复制链接后粘贴。
+启动后，在微信中给 Bot 发送**文字形式**的小红书链接。首次处理需要登录时，在项目根目录运行 `node src/cli.mjs url`，打开输出的扫码页，用小红书扫码登录。直接转发卡片目前不支持，请复制链接后粘贴。
 
 本机运行时，检索服务地址要指向 `http://127.0.0.1:7788`（容器里才用 `host.docker.internal`）：
 
@@ -70,17 +70,18 @@ node src/service.mjs
 需要 Docker Desktop、Docker Compose 和 Node.js/npm。当前 Compose 配置以 Windows 宿主机为例：
 
 1. 在项目根目录执行 `npm ci`，Docker 构建会复制本地 `node_modules`。
-2. 将 `docker/docker-compose.yml` 中的 `XHS_PUBLIC_URL` 改为手机能访问的宿主机地址，例如 `http://192.168.1.10:8080`。
-3. 启动服务：
+2. 启动服务：
 
 ```powershell
 cd docker
 docker compose up --build
 ```
 
-发送链接后，如需登录，打开 `http://<宿主机IP>:8080/qr` 扫码。保持 `profile`、`data` 和 `out` 的目录挂载，以保留登录态、队列和文稿。停止时使用 `Ctrl+C` 或 `docker compose stop`，避免强制终止浏览器。
+默认只把 `8080` 和 `6080` 映射到宿主机 `127.0.0.1`，局域网访问不到。需要扫码登录时，在项目根目录运行 `node src/cli.mjs url`，打开输出的地址（地址里带访问令牌）。保持 `profile`、`data` 和 `out` 的目录挂载，以保留登录态、队列和文稿。停止时使用 `Ctrl+C` 或 `docker compose stop`，避免强制终止浏览器。
 
-容器内浏览器跑在虚拟屏上，默认把画面投成网页：`http://<宿主机IP>:6080/vnc.html?autoconnect=1&resize=scale`。看画面用于排查采集流程，不要手动点击页面元素，否则会打断脚本操作。不需要时把 Compose 里的 `XHS_VNC` 设为 `0`。
+只有确实需要在手机/局域网打开扫码页时，才把 Compose 的端口改成 `"8080:8080"` 并设置 `XHS_PUBLIC_URL: "http://<宿主机IP>:8080"`；即使这样，所有页面仍然要令牌，登录链接会随微信通知发送。
+
+容器内浏览器跑在虚拟屏上，网页版 VNC **默认关闭**（`XHS_VNC: "0"`）。需要看画面时设为 `"1"`，再打开 `http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale`；VNC 只监听宿主机回环地址。看画面用于排查采集流程，不要手动点击页面元素，否则会打断脚本操作。
 
 Compose 已声明两个与检索相关的配置：`extra_hosts`（让容器用 `host.docker.internal` 找到宿主机）和 `XHS_SEARCH_URL`（默认 `http://host.docker.internal:7788`）。检索服务可不启动，此时会降级为纯关键词检索。
 
@@ -167,11 +168,13 @@ node src/cli.mjs search 选品         # 命令行试检索
 | `XHS_RAW_DEBUG` | ClawBot 消息日志路径 |
 | `XHS_CHROME_EXEC` | 浏览器可执行文件路径 |
 | `XHS_HTTP_PORT` | 扫码页端口，默认 `8080` |
-| `XHS_PUBLIC_URL` | 扫码页对外地址，不含 `/qr` |
+| `XHS_HTTP_HOST` | HTTP 监听地址，默认 `127.0.0.1`；容器内用 `0.0.0.0`，由宿主机端口映射限制访问范围 |
+| `XHS_HTTP_TOKEN` | 自定义访问令牌（可选，至少 16 字符）；默认自动生成到 `data/http-token` |
+| `XHS_PUBLIC_URL` | 局域网扫码页对外地址（不含 `/qr`）；留空表示只在本机访问 |
 | `XHS_NOTIFY` | `1` 开启主动通知，`0` 关闭 |
 | `XHS_FROM_START` | 设为 `1` 时首次从头读取消息日志；默认从末尾开始 |
 | `XHS_WINDOW_POS` | 浏览器窗口位置，默认 `0,0`（VNC 可见）；设为 `-32000,-32000` 可隐藏 |
-| `XHS_VNC` | 容器内设为 `1` 开启网页版 VNC，`0` 关闭 |
+| `XHS_VNC` | 容器内设为 `1` 开启网页版 VNC（默认 `0` 关闭） |
 | `XHS_SEARCH_URL` | 检索服务地址，容器默认 `http://host.docker.internal:7788` |
 
 点点提示词不在环境变量表里，默认值是 `src/config.mjs` 的 `DEFAULT_PROMPT`：
@@ -196,19 +199,29 @@ node src/cli.mjs requeue deferred        # 把顺延任务放回队列
 node src/cli.mjs catalog                 # 查看文稿清单
 node src/cli.mjs classify-all            # 重新自动分类全部文稿
 node src/cli.mjs enqueue "<小红书链接>"  # 手动入队
+node src/cli.mjs url                     # 打印带令牌的扫码页地址（在本机打开）
 ```
 
 服务默认每 5 秒检查新消息，每批最多处理 5 条，批内和批间有随机等待；队列为空时不启动浏览器。主动通知默认在 22:00–08:00 静默。
 
 「新增」任务跑完后，顺延任务会自动接进队列继续执行；只有确实配额用尽时才退避 30 分钟（`quotaBackoffMin`），避免空转。
 
+## 安全（默认只在本机暴露）
+
+- HTTP 页面和接口（扫码页、`/docs`、`/status` 等）**全部要求访问令牌**。令牌在首次启动时生成到 `data/http-token`，也可用 `XHS_HTTP_TOKEN` 指定。
+- 本机打开扫码页用 `node src/cli.mjs url`，地址里的 `?t=` 首次访问后会换成 HttpOnly cookie，后续地址栏不再带令牌。
+- 默认只监听 `127.0.0.1`；Docker 也只在宿主机回环地址上映射端口。要局域网访问必须显式改 Compose 端口并设置 `XHS_PUBLIC_URL`。
+- 网页版 VNC 默认关闭；开启后也只监听宿主机 `127.0.0.1`。不要在不可信网络上把 6080 映射出去。
+- 原来的 `/debug/*` 调试接口已移除（包括可在登录态页面执行 JS 的 `/debug/eval`）。
+- 令牌、登录态和微信消息原文都在本机 `data/`、`profile/` 下，不要分享或提交；怀疑泄露时删除 `data/http-token` 并重启服务即可换新令牌。
+
 ## 数据与注意事项
 
 - `out/`：Markdown 文稿及 `catalog.json` 清单。文件名只保留文字/数字/字母；标题超过 100 字符会重新获取，仍取不到则按正文生成简单标题；完整路径 ≤240 字符。历史 145 篇已统一迁移为纯文字/数字文件名。
-- `data/`：SQLite 队列 `queue.db`、检索索引 `search.db`、日志、暂停开关 `paused.json`、阅读状态 `reader.json`，以及当前列表 `view.json`（清单/搜索共用，重启后仍生效）。
+- `data/`：SQLite 队列 `queue.db`、检索索引 `search.db`、日志、暂停开关 `paused.json`、阅读状态 `reader.json`、访问令牌 `http-token`、扫码页地址 `qr-url.txt`，以及当前列表 `view.json`（清单/搜索共用，重启后仍生效）。
 - `host-tools/`：宿主机侧的检索服务与本地模型（`models/`，约 23MB），**不打进容器镜像**，也不应提交到仓库。
 - `profile/`：小红书浏览器登录态。请妥善保管，删除后需要重新登录。
-- ClawBot 消息日志可能包含微信消息原文，DSH 状态和浏览器 profile 可能包含凭证。请限制文件及扫码页、VNC 页面的访问范围，不要公开或提交这些数据。
+- ClawBot 消息日志可能包含微信消息原文，DSH 状态和浏览器 profile 可能包含凭证。请限制文件及扫码页、VNC 页面的访问范围，不要公开或提交这些数据；扫码页/VNC 默认只对本机开放。
 - `.gitignore` 排除了数据、文稿、浏览器登录态和本地配置；发布前仍应检查待提交文件。已被 Git 跟踪的文件不会因新增忽略规则而自动移除。
 - 生成结果由小红书「点点」提供，可能存在遗漏或错误；建议对照原视频核验。项目不下载视频或图片。
 - 小红书页面改版、登录失效或账号配额限制都可能影响采集；插件补丁被覆盖时也会导致无法接收消息。
@@ -229,8 +242,8 @@ node src/cli.mjs enqueue "<小红书链接>"  # 手动入队
 - 退出登录菜单显示一半；
 - 底部按钮点不到，任务莫名超时。
 
-改分辨率**必须重启容器**（Xvfb 尺寸在启动时确定）。看画面用带缩放的地址：
-`http://localhost:6080/vnc.html?autoconnect=1&resize=scale`
+改分辨率**必须重启容器**（Xvfb 尺寸在启动时确定）。VNC 默认关闭；需要看画面时把 Compose 的 `XHS_VNC` 设为 `"1"`，再用带缩放的地址：
+`http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale`
 
 另一个常见误判：容器缺中文字体时，画面里中文全是方块，但 `.md` 文稿内容正常
 （采集读 DOM 文本，不依赖字形）。排查详见 `docs/troubleshooting.md`。
@@ -267,7 +280,10 @@ node src/cli.mjs enqueue "<小红书链接>"  # 手动入队
 | 搜索有结果但排序怪 | 先 `node src/cli.mjs search-index` 重建索引；新文稿入库有 20 秒延迟 |
 | 发「暂停」后还在跑 | 正在处理的那条会收尾才停；要立刻停用 `docker compose stop`（会中断当前任务） |
 | 长文没有续读 | 「继续」现在是恢复采集，长文续读用「接着看」；游标存在 `data/reader.json` |
-| 采集卡住想看现场 | 打开 `http://<宿主机IP>:6080/vnc.html`；只在旁观，别操作页面 |
+| 扫码页打不开/返回 401 | 地址必须带令牌：在项目根目录运行 `node src/cli.mjs url` 打开；令牌在 `data/http-token`，删除后重启会换新 |
+| 微信收到登录链接但手机打不开 | 默认只映射到宿主机 `127.0.0.1`；要用手机打开，按 README 的局域网步骤改端口并设置 `XHS_PUBLIC_URL` |
+| VNC 页面打不开 | 默认关闭；把 Compose 的 `XHS_VNC` 设为 `"1"`，且只能从本机 `http://127.0.0.1:6080/vnc.html` 访问 |
+| 采集卡住想看现场 | 开启 VNC 后打开 `http://127.0.0.1:6080/vnc.html`；只在旁观，别操作页面 |
 
 排查采集失败时优先看 `data/logs/run-YYYY-MM-DD.log` 里的事件：`worker.sent` 的 `how`（button/enter）、`worker.quota_evidence`、`worker.timeout_evidence`、`task.failed` 的 `msg`。
 

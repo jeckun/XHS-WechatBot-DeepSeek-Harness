@@ -3,13 +3,15 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: xhs-dian:1.49
+    image: xhs-dian:1.50
     container_name: xhs-dian
     restart: unless-stopped
     ports:
-      - "8080:8080"
-      # 网页版 VNC：看采集过程用 http://<IP>:6080/vnc.html
-      - "6080:6080"
+      # 安全默认：只映射到宿主机回环地址，局域网访问不到
+      # 手机要在局域网打开扫码页时，改成 "8080:8080" 并设置 XHS_PUBLIC_URL
+      - "127.0.0.1:8080:8080"
+      # 网页版 VNC：默认关闭；开启时也只给本机看
+      - "127.0.0.1:6080:6080"
     volumes:
       # 登录态（最关键，别删；删了就要重新扫码）
       - ../profile:/app/profile
@@ -25,15 +27,17 @@ services:
       XHS_HTTP_PORT: "8080"
       # 想要发微信通知设为 1；通知依赖 DSH 的 context_token
       XHS_NOTIFY: "1"
+      # 容器内需要监听 0.0.0.0 才能被端口映射访问；宿主机侧已限制为 127.0.0.1
+      XHS_HTTP_HOST: "0.0.0.0"
       # 虚拟屏与视口：固化本次调好的比例（1280x820 / 1280x720）
       TZ: "Asia/Shanghai"
       SCREEN_W: "1280"
       SCREEN_H: "820"
       XHS_VIEWPORT_W: "1280"
       XHS_VIEWPORT_H: "720"
-      XHS_PUBLIC_URL: "http://192.168.3.5:8080"
-      # 1=打开网页版 VNC（默认开），0=关闭
-      XHS_VNC: "1"
+      XHS_PUBLIC_URL: ""
+      # 1=打开网页版 VNC（默认关；开启后也只监听宿主机 127.0.0.1）
+      XHS_VNC: "0"
       # 宿主机本地检索服务（宿主机跑 host-tools/searchd.mjs）
       XHS_SEARCH_URL: "http://host.docker.internal:7788"
     # 让容器能访问宿主机上的检索服务

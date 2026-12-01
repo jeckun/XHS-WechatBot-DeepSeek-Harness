@@ -7,9 +7,11 @@ import { createLogger } from "./log.mjs";
 import { launchBrowser, closeBrowser } from "./browser.mjs";
 import { ensureLogin } from "./auth.mjs";
 import { createQrServer } from "./httpqr.mjs";
+import { loadHttpToken } from "./http-auth.mjs";
 
 const cfg = loadConfig();
 const log = createLogger(join(cfg.dataDir, "logs"));
+const httpToken = loadHttpToken(cfg.dataDir);
 
 let ctx = null;
 let server = null;
@@ -17,10 +19,13 @@ let server = null;
 async function main() {
   server = createQrServer({
     port: cfg.httpPort,
+    host: cfg.httpHost,
+    token: httpToken,
     log: (e, x) => log.info(e, x),
     outDir: cfg.outDir,
   });
-  await server.listen();
+  const httpPort = await server.listen();
+  log.info("login.http_ready", { httpPort, host: cfg.httpHost });
 
   const b = await launchBrowser(cfg, (e, x) => log.info(e, x));
   ctx = b.ctx;

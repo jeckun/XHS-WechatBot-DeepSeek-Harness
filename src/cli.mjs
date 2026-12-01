@@ -8,6 +8,7 @@ import { extractUrl, extractKey, isXhsUrl, titleFromText } from "./links.mjs";
 import { loadCatalog, upsertItem, setCategory, pendingItems } from "./catalog.mjs";
 import { classify } from "./classify.mjs";
 import { setPaused, isPaused, pauseInfo } from "./gate.mjs";
+import { loadHttpToken } from "./http-auth.mjs";
 import { join } from "node:path";
 
 const cfg = loadConfig();
@@ -304,6 +305,15 @@ switch (cmd) {
     break;
   }
 
+  case "url": {
+    // 打印带令牌的扫码页地址；令牌只输出到终端，不写日志
+    const token = loadHttpToken(cfg.dataDir);
+    const host = cfg.httpHost === "0.0.0.0" ? "127.0.0.1" : cfg.httpHost;
+    const base = cfg.publicUrl ? cfg.publicUrl.replace(/\/+$/, "") : `http://${host}:${cfg.httpPort}`;
+    console.log(`${base}/qr?t=${encodeURIComponent(token)}`);
+    break;
+  }
+
   case "recover": {
     const n = q.recoverStuck();
     log.info("recover", { rolledBack: n });
@@ -323,6 +333,7 @@ switch (cmd) {
   node src/cli.mjs list
   node src/cli.mjs stats
   node src/cli.mjs next [newest|oldest]
+  node src/cli.mjs url
   node src/cli.mjs recover`);
     process.exit(cmd ? 1 : 0);
 }
