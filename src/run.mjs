@@ -119,7 +119,7 @@ async function main() {
       processed++;
       q.mark(task.id, STATUS.DONE, { outputPath: r.path, clearError: true });
       log.info("task.done", { id: task.id, title: r.title, path: r.path });
-      await notify(`✅ 文案已生成\n\n**${r.title}**\n${r.answer.slice(0, 400)}`);
+      await notify(`✅ 文案已生成\n\n**${r.title}**\n🔗 来源：${task.url}\n${r.answer.slice(0, 400)}`);
     } else if (r.errorKind === "quota") {
       q.mark(task.id, STATUS.DEFERRED, { errorKind: "quota", errorMsg: r.errorMsg });
       log.warn("task.deferred", { id: task.id, msg: r.errorMsg });

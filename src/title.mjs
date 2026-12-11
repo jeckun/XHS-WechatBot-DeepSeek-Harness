@@ -134,6 +134,13 @@ export function fallbackTitle(noteId = "") {
   return `未命名笔记${stamp}`;
 }
 
+/** 点点「历史浏览」卡片文本里的笔记标题；卡片形如「标题 | 作者 | 字数」。 */
+export function titleFromCard(text) {
+  const first = wellFormed(text).split(/\s*(?:\||\n)\s*/)[0] || "";
+  const t = normalizeTitle(first);
+  return isUsableTitle(t) ? t : "";
+}
+
 /** 点点“历史浏览”匹配用的短键：前 12 个文字/数字。 */
 export function matchKey(value) {
   const t = onlyLettersNumbers(normalizeTitle(value));

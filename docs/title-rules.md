@@ -1,4 +1,4 @@
-# 标题清洗规则（v0.2，已实施 v1.48）
+# 标题清洗规则（v0.3，已实施 v1.51）
 
 > 状态：**已实施**（2026-11-26，镜像 `xhs-dian:1.48`）。
 >
@@ -104,9 +104,20 @@ untitled, 未命名, 未知, unknown, null, undefined, -, …, ...
 > `\p{L}\p{N}` 字符即可，保证还能定位到笔记。若连 `matchKey` 都没有，
 > 允许选历史浏览第一张卡片（刚访问过的笔记应排第一），并记录 `worker.title_no_key`。
 
+### 5.2.1 点点导入卡片标题（v1.51 起）
+
+重取后仍拿不到合格标题（空标题、超长、字节超限）时，先看点点「历史浏览」里选中的那张卡片：
+
+1. 卡片文本形如 `标题 | 作者 | 字数`，取第一段（`titleFromCard`，同时兼容换行分隔）。
+2. 它来自小红书自己的导入卡片，通常就是笔记标题，比按正文第一句生成更贴近原文，
+   也更容易在「清单」「Q 关键词」里被认出来。
+3. 卡片标题同样要过 `isUsableTitle` 和 `fileStem` 校验（可用、≤100 字符、≤240 字节）；
+   合格就作为 `fileTitle`，同时用于 `displayTitle`、H1 和文件名，并记 `worker.title_from_card`。
+4. 卡片没有标题或不合格，才进入 5.3 按正文生成。
+
 ### 5.3 正文生成简单标题
 
-当标题为空、不可用、或重新获取失败：
+当标题为空、不可用、重新获取失败，且点点卡片里也没有合格标题时：
 
 1. 取已清洗的正文 `answer`。
 2. 按 `。！？!?\n，,：:；;` 切成短句/短 clause。
@@ -180,9 +191,9 @@ untitled, 未命名, 未知, unknown, null, undefined, -, …, ...
 ## 9. 实施位置
 
 - 新增 `src/title.mjs`：`normalizeTitle` / `displayTitle` / `fileStem` / `titleFromAnswer` /
-  `fallbackTitle` / `matchKey` / `validateStem`。
+  `titleFromCard` / `fallbackTitle` / `matchKey` / `validateStem`。
 - `src/worker.mjs`：`readNoteTitle` 不再 `.slice(0,60)`；超长时重载页面重取；
-  空标题在拿到 `answer` 后用 `titleFromAnswer` 生成；落盘前走 Gate。
+  点点导入后若仍无标题，先用卡片标题兜底，再在拿到 `answer` 后用 `titleFromAnswer` 生成；落盘前走 Gate。
 - `src/commands.mjs`：队列标题统一走 `displayTitle`，不再 `.slice(0,40)`。
 - `src/links.mjs`：`titleFromText` 走码点截断/统一清洗。
 - `src/catalog.mjs`：`upsertItem` 接收/保存 `noteId`；`saveCatalog` 做 Unicode 校验。
@@ -194,5 +205,6 @@ untitled, 未命名, 未知, unknown, null, undefined, -, …, ...
 - 任意标题落盘后，`catalog.json` 和文件名无孤立代理项、无非法字符；
 - 文件名只含 `\p{L}\p{N}`，长度 ≤100，完整路径 ≤240；
 - 超长标题不会被静默截断，能在日志里看到 `title_refetch` / `title_generated`；
+- 标题缺失/超长时优先用点点导入卡片标题（`title_from_card`），卡片也没有才按正文生成；
 - 空标题能根据正文生成可读标题，不再出现 `untitled`；
 - 微信「清单」「G7」不再因标题内容返回 `invalid request`。

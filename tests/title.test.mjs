@@ -11,6 +11,7 @@ import {
   matchKey,
   normalizeTitle,
   titleFromAnswer,
+  titleFromCard,
   uniqueStem,
   validateStem,
   wellFormed,
@@ -84,6 +85,16 @@ test("titleFromAnswer 跳过点点模板句", () => {
     "6b0267df000000002b010b05",
   );
   assert.equal(t, "全球最顶尖的AI公司之一Anthropic");
+});
+
+test("titleFromCard 从点点卡片文本取笔记标题", () => {
+  assert.equal(
+    titleFromCard("碾压GPT-6.2Astra和Fable5.2，霸榜神秘模型Gestalt被认领 | 赛博奇 | 223"),
+    "碾压GPT-6.2Astra和Fable5.2，霸榜神秘模型Gestalt被认领",
+  );
+  assert.equal(titleFromCard("🔥 选品 🔥\n作者 | 12"), "🔥 选品 🔥");
+  assert.equal(titleFromCard(" | 作者 | 12"), "");
+  assert.equal(titleFromCard("笔记 | 作者 | 1"), "");
 });
 
 test("stripPreamble 去掉点点模板行", () => {

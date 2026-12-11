@@ -1,5 +1,6 @@
 // 文稿清单（catalog.json）
-// 结构：{ version, updatedAt, items: [{ id, title, file, date, chars, category, classifiedAt }] }
+// 结构：{ version, updatedAt, items: [{ id, title, file, date, chars, category, classifiedAt, collectedAt, url, noteId }] }
+// url 记录采集时的原始链接（与文稿头 `> 来源：` 同源），供清单/检索/导出带出处。
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { isWellFormed } from "./title.mjs";
@@ -47,7 +48,7 @@ export function saveCatalog(cfg, cat) {
 }
 
 /** 新增或更新一条；category 留空表示待人工/助手补分类 */
-export function upsertItem(cfg, { title, file, date, chars, category = null, collectedAt = null, noteId = null }) {
+export function upsertItem(cfg, { title, file, date, chars, category = null, collectedAt = null, noteId = null, url = null }) {
   const cat = loadCatalog(cfg);
   const id = file.replace(/\.md$/, "");
   const prev = cat.items.find((it) => it.id === id);
@@ -61,6 +62,7 @@ export function upsertItem(cfg, { title, file, date, chars, category = null, col
     classifiedAt: category ? new Date().toISOString() : prev?.classifiedAt ?? null,
     collectedAt: collectedAt ?? prev?.collectedAt ?? new Date().toISOString(),
     noteId: noteId ?? prev?.noteId ?? null,
+    url: url ?? prev?.url ?? null,
   };
   if (item.category && !cat.categories.some((c) => c.name === item.category)) {
     cat.categories.push({ code: `G${cat.categories.length + 1}`, name: item.category });

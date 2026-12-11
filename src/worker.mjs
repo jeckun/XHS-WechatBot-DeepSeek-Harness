@@ -14,6 +14,7 @@ import {
   normalizeTitle,
   onlyLettersNumbers,
   titleFromAnswer,
+  titleFromCard,
   uniqueStem,
   validateStem,
 } from "./title.mjs";
@@ -363,6 +364,18 @@ export async function processTask(page, task, cfg, log, q) {
   }
   log?.("worker.imported", { id: task.id, matched: picked.hit.text });
 
+  // 页面标题为空/超长且重取失败时，点点「历史浏览」卡片里往往还带着完整笔记标题，
+  // 优先用它；比按正文第一句生成更贴近原始标题，也不容易让清单/搜索认不出来。
+  if (!fullTitle) {
+    const cardTitle = titleFromCard(picked.hit.text);
+    if (cardTitle && fileStem(cardTitle).ok) {
+      fullTitle = cardTitle;
+      fileTitle = cardTitle;
+      result.title = displayTitle(cardTitle);
+      log?.("worker.title_from_card", { id: task.id, title: cardTitle });
+    }
+  }
+
   // 3) 发提示词
   // 注意：页面上有多个 textarea，其中一个是 0×0 的隐藏框（aria-hidden 之外还有幽灵节点），
   // 用 .last() 会点到它 → click 超时。这里按"有实际尺寸"挑真正可输入的那个。
@@ -497,6 +510,7 @@ export async function processTask(page, task, cfg, log, q) {
       category,
       collectedAt: new Date().toISOString(),
       noteId: taskNoteId || null,
+      url: task.url || null,
     });
   } catch (e) {
     log?.("catalog.update_failed", { msg: String(e?.message || e) });

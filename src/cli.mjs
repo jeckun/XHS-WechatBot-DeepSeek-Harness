@@ -270,6 +270,7 @@ switch (cmd) {
       if (!f.endsWith(".md") || f === "answer.md") continue;
       const raw = readFileSync(join(cfg.outDir, f), "utf8");
       const m = raw.match(/抓取：(\S+)/);
+      const src = raw.match(/^>\s*来源[:：]\s*(\S+)\s*$/m);
       const title = f.replace(/\.md$/, "");
       const body = raw.split(/^---\s*$/m).slice(1).join("---");
       upsertItem(cfg, {
@@ -277,6 +278,7 @@ switch (cmd) {
         file: f,
         date: m ? new Date(m[1]).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
         chars: body.replace(/\s/g, "").length,
+        url: src ? src[1] : null,
       });
       n++;
     }

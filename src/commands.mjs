@@ -107,6 +107,18 @@ function readBody(cfg, file) {
   }
 }
 
+/** 从文稿头读原始链接与抓取时间（老文稿也适用，不依赖清单是否已带 url） */
+function readMeta(cfg, file) {
+  try {
+    const head = readFileSync(join(cfg.outDir, file), "utf8").split(/^---\s*$/m)[0];
+    const url = (head.match(/^>\s*来源[:：]\s*(\S+)\s*$/m) || [])[1] || null;
+    const at = (head.match(/^>\s*抓取[:：]\s*(\S+)\s*$/m) || [])[1] || null;
+    return { url, at };
+  } catch {
+    return { url: null, at: null };
+  }
+}
+
 /** 取 [offset, offset+CHUNK) 一段；尽量切在换行/句号处，不把一句话劈开 */
 function sliceChunk(body, offset) {
   const end = Math.min(body.length, offset + CHUNK);
@@ -553,7 +565,11 @@ function handleCommandInner(text, cfg, q, opts = {}) {
     reader.at = Date.now();
     saveReader(cfg);
 
-    const head = [`📄 ${num}. ${it.title}`, `${it.date} · ${it.category || "（待分类）"}`, "", text];
+    const head = [`📄 ${num}. ${it.title}`, `${it.date} · ${it.category || "（待分类）"}`];
+    const meta = readMeta(cfg, it.file);
+    const src = meta.url || loadCatalog(cfg).items.find((x) => x.file === it.file)?.url;
+    if (src) head.push(`🔗 来源：${src}`);
+    head.push("", text);
     if (next < body.length) {
       head.push("", `${DIVIDER}`, "", `还有 ${body.length - next} 字未显示，回复「接着看」往下看`);
     } else {

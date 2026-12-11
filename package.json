@@ -4,7 +4,7 @@
   "type": "module",
   "version": "0.0.1",
   "scripts": {
-    "test": "node --test tests/title.test.mjs tests/clean.test.mjs tests/config.test.mjs tests/http-auth.test.mjs tests/tail.test.mjs"
+    "test": "node --test tests/title.test.mjs tests/clean.test.mjs tests/config.test.mjs tests/http-auth.test.mjs tests/tail.test.mjs tests/catalog.test.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.65.1"

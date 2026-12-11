@@ -230,7 +230,7 @@ async function runBatch() {
         processed++;
         q.mark(task.id, STATUS.DONE, { outputPath: r.path, clearError: true });
         log.info("task.done", { id: task.id, title: r.title });
-        await notify(`✅ 已采集《${r.title}》\n${r.answer.replace(/\s/g, "").length} 字 · 文稿已存本地`);
+        await notify(`✅ 已采集《${r.title}》\n${r.answer.replace(/\s/g, "").length} 字 · 文稿已存本地\n🔗 来源：${task.url}`);
       } else if (r.errorKind === "quota") {
         q.mark(task.id, STATUS.DEFERRED, { errorKind: "quota", errorMsg: r.errorMsg });
         log.warn("task.deferred", { id: task.id, msg: r.errorMsg });
