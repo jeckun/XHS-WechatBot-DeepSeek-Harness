@@ -16,6 +16,7 @@ function shortDate(iso) {
 
 export function renderIgMarkdown(raw, analysis) {
   const a = analysis || {};
+  const type = a.accountType || "";
   const tags = (a.tags || []).join("、");
   const lines = [
     `# ${raw.displayName || raw.username}（@${raw.username}）`,
@@ -24,8 +25,11 @@ export function renderIgMarkdown(raw, analysis) {
     `> 粉丝：${raw.followers || "-"} ｜ 关注：${raw.following || "-"} ｜ 帖子：${raw.posts || "-"}`,
     `> 采集：${raw.collectedAt}（最近 ${raw.videos?.length || 0} 条）`,
   ];
+  if (type) lines.push(`> 类型：${type}`);
   if (raw.externalUrl) lines.push(`> 外链：${raw.externalUrl}`);
-  lines.push("", "## Bio", "", raw.bio || "（空）", "");
+  lines.push("", type ? `## Bio — ${type}` : "## Bio", "", raw.bio || "（空）");
+  if (a.accountTypeReason) lines.push("", `> 判定：${a.accountTypeReason}`);
+  lines.push("");
   lines.push("## 博主画像", "");
   lines.push(`**内容风格**：${a.style || "-"}`);
   if (a.styleDetail) lines.push("", a.styleDetail);
@@ -54,7 +58,8 @@ export function igListLine(item, index) {
   const tags = (item.tags || []).slice(0, 2).join("/");
   let name = item.name || item.username;
   if (Array.from(name).length > 24) name = `${Array.from(name).slice(0, 24).join("")}…`;
-  return `${index}. ${name}（@${item.username}）· ${item.followers || "?"} 粉${tags ? ` · ${tags}` : ""}`;
+  const type = item.accountType ? ` · ${item.accountType}` : "";
+  return `${index}. ${name}（@${item.username}）· ${item.followers || "?"} 粉${type}${tags ? ` · ${tags}` : ""}`;
 }
 
 /**
@@ -68,10 +73,12 @@ export function renderIgWechat(item) {
     `👥 ${item.followers || "?"} 粉丝 · ${item.posts || "?"} 帖 · 采集于 ${shortDate(item.collectedAt)}`,
   ];
   if (item.externalUrl) lines.push(`🌐 外链：${item.externalUrl}`);
+  const type = item.accountType || "";
   lines.push("");
-  if (item.bio) {
-    lines.push("📝 Bio", item.bio, "");
-  }
+  lines.push(type ? `📝 Bio（${type}）` : "📝 Bio");
+  if (item.bio) lines.push(item.bio);
+  if (item.accountTypeReason) lines.push("", `（判定依据：${item.accountTypeReason}）`);
+  lines.push("");
   lines.push("🎯 内容风格", item.style || "-");
   if (item.styleDetail) lines.push(item.styleDetail);
   lines.push("", "👥 面向人群", item.audience || "-");

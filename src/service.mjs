@@ -316,6 +316,7 @@ async function runBatch() {
           [
             `✅ Ins 博主已收录：${it.name}（@${it.username}）`,
             `👥 ${it.followers || "?"} 粉丝 · 最近 ${it.videoCount || 0} 条内容`,
+            it.accountType ? `🏷 类型：${it.accountType}` : null,
             `🎯 风格：${it.style || "-"}`,
             `👥 受众：${it.audience || "-"}`,
             collab.length ? `💼 合作：${collab.join("；")}` : null,

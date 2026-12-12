@@ -84,6 +84,11 @@ function toVideo(node) {
   };
 }
 
+/** 页面正文里的 AI 标注：Ins 会给 AI 生成的内容打「AI 内容 / AI content / Made with AI」 */
+export function detectAiLabel(text) {
+  return /AI\s*内容|AI\s*content|Made with AI|AI\s*生成|AI-generated|生成式\s*AI/i.test(String(text || ""));
+}
+
 /** 读帖子页 og:description，补互动数与文案（主页内嵌 JSON 里没有点赞/评论） */
 async function readPostMeta(page, href) {
   const url = href.startsWith("http") ? href : `https://www.instagram.com${href}`;
@@ -98,10 +103,15 @@ async function readPostMeta(page, href) {
       .evaluate(() => {
         const og = document.querySelector('meta[property="og:description"]');
         const t = document.querySelector("time[datetime]");
-        return { desc: og?.content || "", datetime: t?.getAttribute("datetime") || null };
+        return {
+          desc: og?.content || "",
+          datetime: t?.getAttribute("datetime") || null,
+          body: (document.body.innerText || "").slice(0, 3000),
+        };
       })
-      .catch(() => ({ desc: "", datetime: null }));
+      .catch(() => ({ desc: "", datetime: null, body: "" }));
     const parsed = parseIgOgDescription(meta.desc);
+    parsed.aiLabel = detectAiLabel(meta.body);
     if (parsed.caption) {
       if (!parsed.date && meta.datetime) parsed.date = meta.datetime.slice(0, 10);
       return parsed;
@@ -218,6 +228,8 @@ export async function collectIgProfile(page, username, cfg, log) {
   videos = videos.slice(0, Number(cfg.igMaxVideos || 12));
 
   // 逐条打开补互动数与文案（可关：XHS_IG_ENGAGEMENT=0）
+  let aiLabelledPosts = 0;
+  const aiLabelCodes = [];
   if (cfg.igFetchEngagement !== false) {
     for (const v of videos) {
       if (!v.url) continue;
@@ -228,6 +240,11 @@ export async function collectIgProfile(page, username, cfg, log) {
           if (meta.comments) v.comments = meta.comments;
           if (!v.date && meta.date) v.date = meta.date;
           if (!v.caption && meta.caption) v.caption = meta.caption;
+          v.aiLabelled = !!meta.aiLabel;
+          if (meta.aiLabel) {
+            aiLabelledPosts++;
+            if (v.code) aiLabelCodes.push(v.code);
+          }
         }
       } catch (e) {
         log?.("ig.post_meta_failed", { code: v.code, msg: String(e?.message || e).slice(0, 120) });
@@ -248,6 +265,10 @@ export async function collectIgProfile(page, username, cfg, log) {
     following: counts.following,
     posts: counts.posts,
     videos,
+    // AI 判定信号：Ins 对 AI 生成内容打的标注（没抓互动时未知，用 null 区分"0 条"和"没查"）
+    aiLabelledPosts: cfg.igFetchEngagement !== false ? aiLabelledPosts : null,
+    aiLabelCodes,
+    aiProfileLabelled: detectAiLabel(pageData.bodyText),
     notes,
     collectedAt: new Date().toISOString(),
   };

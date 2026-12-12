@@ -345,8 +345,9 @@ switch (cmd) {
       break;
     }
     for (const [i, it] of items.entries()) {
+      const type = it.accountType ? ` · ${it.accountType}` : "";
       console.log(
-        `${i + 1}. ${it.name} (@${it.username}) · ${it.followers || "?"}粉 · ${it.style || "-"}`,
+        `${i + 1}. ${it.name} (@${it.username}) · ${it.followers || "?"}粉${type} · ${it.style || "-"}`,
       );
       console.log(`   ${it.url}  ${it.collectedAt || ""}`);
     }
@@ -377,7 +378,13 @@ switch (cmd) {
       console.log("没有配置 XHS_LLM_API_KEY，未改动现有画像（可在 docker exec 的容器里跑，或先设置环境变量）。");
       process.exit(1);
     }
-    const saved = await reanalyzeIgProfile(cfg, user, (ev, x) => log.info(ev, x));
+    let saved;
+    try {
+      saved = await reanalyzeIgProfile(cfg, user, (ev, x) => log.info(ev, x));
+    } catch (e) {
+      console.log(`画像生成失败，未改动现有档案：${String(e?.message || e).slice(0, 120)}`);
+      process.exit(1);
+    }
     console.log(`已重新生成画像：@${user}（${saved.item.analysisBy}）`);
     console.log(saved.item.style);
     break;

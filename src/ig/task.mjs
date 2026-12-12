@@ -1,6 +1,6 @@
 // IG 任务：采集 → 画像 → 落盘
 import { collectIgProfile, IgCollectError } from "./collect.mjs";
-import { analyzeIgProfile } from "./analyze.mjs";
+import { analyzeIgProfile, analyzeWithLlm } from "./analyze.mjs";
 import { saveIgRecord, readIgRaw } from "./catalog.mjs";
 import { igUsernameFromTask } from "./url.mjs";
 
@@ -37,10 +37,11 @@ export async function processIgTask(page, task, cfg, log) {
   }
 }
 
-/** 用已落盘的原始数据重跑画像（换模型/改提示词后不必重新采集） */
+/** 用已落盘的原始数据重跑画像（换模型/改提示词后不必重新采集）
+ *  注意：这里不用规则版兜底 —— 模型失败就抛错，避免把已有画像覆盖成降级版 */
 export async function reanalyzeIgProfile(cfg, username, log) {
   const raw = readIgRaw(cfg, username);
   if (!raw) throw new Error(`找不到 ${username}.json，先采集一次`);
-  const analysis = await analyzeIgProfile(cfg, raw, log);
+  const analysis = await analyzeWithLlm(cfg, raw, log);
   return saveIgRecord(cfg, raw, analysis);
 }

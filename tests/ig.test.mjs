@@ -11,7 +11,7 @@ import {
   countToNumber,
 } from "../src/ig/parse.mjs";
 import { renderIgMarkdown, igListLine } from "../src/ig/render.mjs";
-import { analyzeFallback } from "../src/ig/analyze.mjs";
+import { analyzeFallback, detectAiSignals } from "../src/ig/analyze.mjs";
 
 test("parseIgProfileUrl: 只收主页", () => {
   assert.equal(parseIgProfileUrl("https://www.instagram.com/little_milobaby/"), "little_milobaby");
@@ -162,4 +162,46 @@ test("analyzeFallback: 没有模型时也能出标签与保守画像", () => {
   assert.equal(a.by, "fallback");
   assert.deepEqual(a.tags, ["萌娃", "亲子"]);
   assert.match(a.notes, /no_api_key/);
+  // 没有 AI 证据时不硬判真人
+  assert.equal(a.accountType, "");
+});
+
+test("AI/真人：只有明确信号才判 AI，其余留空", () => {
+  assert.deepEqual(detectAiSignals({ bio: "virtual influencer 🤖", aiLabelledPosts: 0 }).hints.length > 0, true);
+  assert.deepEqual(detectAiSignals({ bio: "Just a boy", aiLabelledPosts: 0 }).hints, []);
+  assert.equal(
+    detectAiSignals({ bio: "", aiLabelledPosts: 12 }).hints[0],
+    "最近内容 12 条带 AI 标注",
+  );
+  assert.equal(analyzeFallback({ bio: "", videos: [], aiLabelledPosts: 5 }).accountType, "AI");
+  assert.equal(analyzeFallback({ bio: "", videos: [], aiLabelledPosts: 0 }).accountType, "");
+});
+
+test("renderIgMarkdown: Bio 带 真人/AI 标签", () => {
+  const raw = {
+    username: "x",
+    displayName: "X",
+    profileUrl: "https://www.instagram.com/x/",
+    bio: "hello",
+    collectedAt: "2026-12-12T00:00:00.000Z",
+    videos: [],
+  };
+  const ai = renderIgMarkdown(raw, { accountType: "AI", accountTypeReason: "内容带 AI 标注" });
+  assert.match(ai, /## Bio — AI/);
+  assert.match(ai, /> 判定：内容带 AI 标注/);
+  const real = renderIgMarkdown(raw, { accountType: "真人", accountTypeReason: "实拍" });
+  assert.match(real, /## Bio — 真人/);
+  const unknown = renderIgMarkdown(raw, { accountType: "", accountTypeReason: "证据不足" });
+  assert.match(unknown, /## Bio\n/);
+});
+
+test("igListLine: 类型只在该判定出现时才显示", () => {
+  assert.equal(
+    igListLine({ username: "a", name: "A", followers: "1K", accountType: "AI", tags: ["萌娃"] }, 1),
+    "1. A（@a）· 1K 粉 · AI · 萌娃",
+  );
+  assert.equal(
+    igListLine({ username: "a", name: "A", followers: "1K", accountType: "", tags: ["萌娃"] }, 1),
+    "1. A（@a）· 1K 粉 · 萌娃",
+  );
 });
