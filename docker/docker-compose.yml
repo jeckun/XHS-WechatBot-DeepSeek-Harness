@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: xhs-dian:1.51
+    image: xhs-dian:1.52
     container_name: xhs-dian
     restart: unless-stopped
     ports:
@@ -19,6 +19,8 @@ services:
       - ../data:/app/data
       # 文案输出
       - ../out:/app/out
+      # Ins 博主档案（Bio、画像、最近视频依据）
+      - ../ig-out:/app/ig-out
       # 只读挂载 DSH 的 clawbot 状态，用于发微信通知
       - ${USERPROFILE}/.dsh:/root/.dsh:ro
     environment:
@@ -40,6 +42,11 @@ services:
       XHS_VNC: "0"
       # 宿主机本地检索服务（宿主机跑 host-tools/searchd.mjs）
       XHS_SEARCH_URL: "http://host.docker.internal:7788"
+      # Ins 博主档案目录与画像模型（key 放 docker/.env，不进 git）
+      XHS_IG_OUT_DIR: /app/ig-out
+      XHS_LLM_API_KEY: ${XHS_LLM_API_KEY:-}
+      XHS_LLM_BASE_URL: ${XHS_LLM_BASE_URL:-https://api.deepseek.com}
+      XHS_LLM_MODEL: ${XHS_LLM_MODEL:-deepseek-chat}
     # 让容器能访问宿主机上的检索服务
     extra_hosts:
       - "host.docker.internal:host-gateway"

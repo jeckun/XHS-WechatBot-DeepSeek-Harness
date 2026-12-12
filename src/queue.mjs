@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   url         TEXT NOT NULL,
   title       TEXT,
   status      TEXT NOT NULL DEFAULT 'pending',
+  kind        TEXT NOT NULL DEFAULT 'xhs',
   attempts    INTEGER NOT NULL DEFAULT 0,
   error_kind  TEXT,
   error_msg   TEXT,
@@ -48,6 +49,11 @@ CREATE TABLE IF NOT EXISTS handoff (
 );
 `;
 
+function kindFilter(kinds) {
+  if (!Array.isArray(kinds) || !kinds.length) return { sql: "", args: [] };
+  return { sql: `AND kind IN (${kinds.map(() => "?").join(",")})`, args: kinds };
+}
+
 export function openQueue(dbPath) {
   if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
@@ -56,6 +62,8 @@ export function openQueue(dbPath) {
   try { db.exec("ALTER TABLE tasks ADD COLUMN resolved_note_id TEXT"); } catch {}
   // 迁移：这条是否曾被顺延过（重排回 pending 后仍能在队列里标出「顺延」）
   try { db.exec("ALTER TABLE tasks ADD COLUMN deferred_once INTEGER NOT NULL DEFAULT 0"); } catch {}
+  // 迁移：任务类型（xhs=小红书文稿，ig=Ins 博主）
+  try { db.exec("ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'xhs'"); } catch {}
 
   const now = () => new Date().toISOString();
 
@@ -63,13 +71,18 @@ export function openQueue(dbPath) {
     db,
 
     /** 入队。按 note_id 去重；返回 {id, duplicate} */
-    enqueue({ noteId, url, rawText = "" }) {
+    enqueue({ noteId, url, rawText = "", kind = "xhs", title = null, refresh = false }) {
       const existing = noteId
-        ? db.prepare("SELECT id, status FROM tasks WHERE note_id = ?").get(noteId)
+        ? db.prepare("SELECT id, status, kind FROM tasks WHERE note_id = ?").get(noteId)
         : null;
       if (existing) {
-        // 失败/顺延的条目：重发视为"再试一次"，重新置为待处理
-        if (existing.status === STATUS.FAILED || existing.status === STATUS.DEFERRED) {
+        // 失败/顺延的条目：重发视为"再试一次"，重新置为待处理；
+        // refresh=true（Ins 博主重新采集）时，已完成的也重新跑。
+        if (
+          refresh ||
+          existing.status === STATUS.FAILED ||
+          existing.status === STATUS.DEFERRED
+        ) {
           db.prepare(
             "UPDATE tasks SET status=?, attempts=0, error_kind=NULL, error_msg=NULL, updated_at=? WHERE id=?",
           ).run(STATUS.PENDING, now(), existing.id);
@@ -80,9 +93,18 @@ export function openQueue(dbPath) {
 
       const r = db
         .prepare(
-          "INSERT INTO tasks (note_id, url, title, raw_text, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+          "INSERT INTO tasks (note_id, url, title, kind, raw_text, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
         )
-        .run(noteId || null, url, titleFromText(rawText), rawText, STATUS.PENDING, now(), now());
+        .run(
+          noteId || null,
+          url,
+          title ?? titleFromText(rawText),
+          kind,
+          rawText,
+          STATUS.PENDING,
+          now(),
+          now(),
+        );
       return { id: Number(r.lastInsertRowid), duplicate: false, status: STATUS.PENDING };
     },
 
@@ -120,22 +142,24 @@ export function openQueue(dbPath) {
       return Number(r.lastInsertRowid);
     },
 
-    /** 最新一条待处理（新链接优先） */
-    nextNewest() {
+    /** 最新一条待处理（新链接优先）；kinds 可限定任务类型（如外网不通时只跑 xhs） */
+    nextNewest(kinds = null) {
+      const { sql, args } = kindFilter(kinds);
       return db
         .prepare(
-          "SELECT * FROM tasks WHERE status IN ('pending','retry','needs_login','deferred') ORDER BY deferred_once ASC, id DESC LIMIT 1",
+          `SELECT * FROM tasks WHERE status IN ('pending','retry','needs_login','deferred') ${sql} ORDER BY deferred_once ASC, id DESC LIMIT 1`,
         )
-        .get();
+        .get(...args);
     },
 
     /** 最早一条待处理（先进先出清积压） */
-    nextOldest() {
+    nextOldest(kinds = null) {
+      const { sql, args } = kindFilter(kinds);
       return db
         .prepare(
-          "SELECT * FROM tasks WHERE status IN ('pending','retry','needs_login','deferred') ORDER BY deferred_once ASC, id ASC LIMIT 1",
+          `SELECT * FROM tasks WHERE status IN ('pending','retry','needs_login','deferred') ${sql} ORDER BY deferred_once ASC, id ASC LIMIT 1`,
         )
-        .get();
+        .get(...args);
     },
 
     /** 消息超出服务边界：不丢弃，转交助手处理 */
@@ -196,6 +220,16 @@ export function openQueue(dbPath) {
           "SELECT COUNT(*) n FROM tasks WHERE status IN ('pending','retry','needs_login','deferred')",
         )
         .get();
+      return Number(r.n);
+    },
+
+    /** 待处理的某类任务数（kind='ig' 用来决定是否要先做外网预检） */
+    countPendingKind(kind) {
+      const r = db
+        .prepare(
+          "SELECT COUNT(*) n FROM tasks WHERE status IN ('pending','retry','needs_login','deferred') AND kind = ?",
+        )
+        .get(kind);
       return Number(r.n);
     },
 

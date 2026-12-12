@@ -145,7 +145,29 @@ async function doSearch(q, limit = 8) {
   // 相关性门槛：比第一名低太多的直接丢弃，避免弱相关凑数
   const top = docs[0]?.score || 0;
   const kept = docs.filter((d, i) => i === 0 || d.score >= top * 0.30);
-  const hits = kept.map((d) => ({
+  return { query: q, method: "hybrid", total: kept.length, ms: Date.now() - t0, hits: toHits(kept, q) };
+}
+
+/** 只走语义：给「Q+」当第一轮召回用，标题排序交给调用方（容器侧）做 */
+async function doSemantic(q, limit = 8) {
+  const t0 = Date.now();
+  let vec = [];
+  try {
+    const [qv] = await embed([q]);
+    vec = searchVector(db, qv, 40);
+  } catch (e) {
+    log("语义路不可用:", String(e?.message || e).slice(0, 80));
+    throw new Error("vector_unavailable");
+  }
+  // 这里不加标题加权（boost 传空串）：第一轮只认语义，标题是第二轮的事
+  const docs = groupByDoc(db, rrf([vec]), limit, "");
+  const top = docs[0]?.score || 0;
+  const kept = docs.filter((d, i) => i === 0 || d.score >= top * 0.30);
+  return { query: q, method: "semantic", total: kept.length, ms: Date.now() - t0, hits: toHits(kept, q) };
+}
+
+function toHits(docs, q) {
+  return docs.map((d) => ({
     file: d.file,
     title: d.title,
     category: d.category,
@@ -153,7 +175,6 @@ async function doSearch(q, limit = 8) {
     score: Number(d.score.toFixed(5)),
     snippet: makeSnippet(d.snippets.join(" "), q, 100),
   }));
-  return { query: q, total: hits.length, ms: Date.now() - t0, hits };
 }
 
 const server = createServer((req, res) => {
@@ -170,8 +191,10 @@ const server = createServer((req, res) => {
   if (url.pathname === "/search") {
     const q = (url.searchParams.get("q") || "").trim();
     const limit = Math.min(50, Number(url.searchParams.get("limit") || 8));
+    const mode = url.searchParams.get("mode") || "hybrid";
     if (!q) return send(400, { error: "缺少 q" });
-    void doSearch(q, limit)
+    const run = mode === "semantic" ? doSemantic(q, limit) : doSearch(q, limit);
+    void run
       .then((r) => send(200, r))
       .catch((e) => send(500, { error: String(e?.message || e) }));
     return;

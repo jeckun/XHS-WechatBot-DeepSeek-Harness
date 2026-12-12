@@ -10,6 +10,9 @@ import { createLogger } from "./log.mjs";
 import { openQueue, STATUS } from "./queue.mjs";
 import { createTail } from "./tail.mjs";
 import { extractUrl, extractKey, isXhsUrl } from "./links.mjs";
+import { parseIgProfileUrl, igTaskKey } from "./ig/url.mjs";
+import { processIgTask } from "./ig/task.mjs";
+import { checkIgNetwork, loadIgNetState, saveIgNetState } from "./ig/network.mjs";
 import { launchBrowser, closeBrowser } from "./browser.mjs";
 import { ensureLogin } from "./auth.mjs";
 import { processTask, startNewChat } from "./worker.mjs";
@@ -81,6 +84,42 @@ let pausedLogged = false;
 let quotaBackoffUntil = 0; // 真配额用完后的退避期，避免顺延→重排空转
 let cooldownUntil = 0;
 let lastQrNotify = 0;
+// Ins 外网状态：VPN 没开时任务排队，退避结束自动再试
+const igNet = loadIgNetState(cfg);
+
+/** 外网不通的提醒：按 igNotifyMin 限频，避免每次重试都发微信 */
+function notifyIgNet(text) {
+  const now = Date.now();
+  if (now - (igNet.lastNotifyAt || 0) < (cfg.igNotifyMin ?? 30) * 60_000) return;
+  igNet.lastNotifyAt = now;
+  saveIgNetState(cfg, igNet);
+  void notify(text, { force: true });
+}
+
+/** 决定这一批能不能做 Ins：返回 false 表示外网不通/仍在退避期 */
+async function ensureIgGate() {
+  const now = Date.now();
+  if (now < (igNet.backoffUntil || 0)) return false;
+  // 刚确认可用：5 分钟内不重复探测
+  if (igNet.ok === true && now - (igNet.checkedAt || 0) < 5 * 60_000) return true;
+
+  const r = await checkIgNetwork(cfg);
+  igNet.checkedAt = now;
+  igNet.ok = r.ok;
+  if (r.ok) {
+    if (igNet.backoffUntil) log.info("ig.network_back", { ms: r.ms });
+    igNet.backoffUntil = 0;
+    saveIgNetState(cfg, igNet);
+    return true;
+  }
+
+  const waitMin = cfg.igNetRetryMin ?? 10;
+  igNet.backoffUntil = now + waitMin * 60_000;
+  saveIgNetState(cfg, igNet);
+  log.warn("ig.network_down", { reason: r.reason || r.status, ms: r.ms, retryMin: waitMin });
+  notifyIgNet(`🌐 外网不可用（${r.reason || "请求失败"}），Ins 任务已排队，约 ${waitMin} 分钟后自动重试。`);
+  return false;
+}
 
 async function ensureBrowser() {
   if (ctx && page) return { ctx, page };
@@ -123,6 +162,33 @@ function intake() {
     }
 
     const url = extractUrl(text);
+
+    // Ins 博主主页：记录 Bio/主页链接，并用最近视频生成画像
+    const igUser = url ? parseIgProfileUrl(url) : null;
+    if (igUser) {
+      const key = igTaskKey(igUser);
+      const r = q.enqueue({
+        noteId: key,
+        url,
+        rawText: text,
+        kind: "ig",
+        title: `Ins @${igUser}`,
+        refresh: true, // 重新发链接 = 重新采集画像
+      });
+      log.info(r.duplicate ? "msg.ig_duplicate" : "msg.ig_queued", {
+        id: r.id,
+        user: igUser,
+        pending: q.pendingCount(),
+      });
+      if (!r.duplicate) {
+        void notify(
+          `📥 已收到 Ins 博主：@${igUser}\n外网可用时自动采集 Bio、最近视频并生成风格/受众/合作方向画像。`,
+          { force: true },
+        );
+      }
+      continue;
+    }
+
     if (!url || !isXhsUrl(url)) {
       // 超出服务边界：不丢弃，转交助手
       const id = q.enqueueHandoff({ rawText: text, from: rec?.from_user_id || "" });
@@ -176,6 +242,14 @@ async function runBatch() {
   let failed = 0;
 
   try {
+    // 外网预检：Ins 任务需要 VPN；不通就排队（退避后再试），不影响小红书任务
+    const igPending = q.countPendingKind("ig");
+    let allowIg = igPending > 0 ? await ensureIgGate() : true;
+    if (!allowIg && q.pendingCount() === igPending) {
+      log.info("ig.waiting_network", { pending: igPending });
+      return;
+    }
+
     const b = await ensureBrowser();
     page = b.page;
 
@@ -206,16 +280,22 @@ async function runBatch() {
         log.info("batch.paused", { done: processed + failed, left: q.pendingCount() });
         break;
       }
-      const task = first ? q.nextNewest() : q.nextOldest();
+      const task = first ? q.nextNewest(allowIg ? null : ["xhs"]) : q.nextOldest(allowIg ? null : ["xhs"]);
       first = false;
-      if (!task) break;
+      if (!task) {
+        if (!allowIg && igPending > 0) log.info("ig.waiting_network", { pending: igPending });
+        break;
+      }
 
       q.mark(task.id, STATUS.PROCESSING);
-      log.info("task.begin", { id: task.id, attempt: task.attempts });
+      log.info("task.begin", { id: task.id, attempt: task.attempts, kind: task.kind || "xhs" });
 
       let r;
       try {
-        r = await processTask(page, task, cfg, (e, x) => log.info(e, x), q);
+        r =
+          task.kind === "ig"
+            ? await processIgTask(page, task, cfg, (e, x) => log.info(e, x))
+            : await processTask(page, task, cfg, (e, x) => log.info(e, x), q);
       } catch (e) {
         r = { ok: false, errorKind: "ui", errorMsg: String(e?.message || e).slice(0, 200) };
       }
@@ -226,11 +306,42 @@ async function runBatch() {
         q.mark(task.id, STATUS.DONE, { clearError: true });
         log.info("task.skipped", { id: task.id, title: r.title, reason: r.reason });
         await notify(`⏭ 已收录过《${r.title}》，跳过`);
+      } else if (r.ok && task.kind === "ig") {
+        processed++;
+        q.mark(task.id, STATUS.DONE, { outputPath: r.path, clearError: true });
+        const it = r.item || {};
+        log.info("ig.task_done", { id: task.id, username: it.username, videos: it.videoCount });
+        const collab = (it.collab || []).filter(Boolean).slice(0, 2);
+        await notify(
+          [
+            `✅ Ins 博主已收录：${it.name}（@${it.username}）`,
+            `👥 ${it.followers || "?"} 粉丝 · 最近 ${it.videoCount || 0} 条内容`,
+            `🎯 风格：${it.style || "-"}`,
+            `👥 受众：${it.audience || "-"}`,
+            collab.length ? `💼 合作：${collab.join("；")}` : null,
+            `🔗 ${it.url}`,
+            `回复「Ins 清单」查看完整画像`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
       } else if (r.ok) {
         processed++;
         q.mark(task.id, STATUS.DONE, { outputPath: r.path, clearError: true });
         log.info("task.done", { id: task.id, title: r.title });
         await notify(`✅ 已采集《${r.title}》\n${r.answer.replace(/\s/g, "").length} 字 · 文稿已存本地\n🔗 来源：${task.url}`);
+      } else if (r.errorKind === "network") {
+        // 采集途中外网断了：这条排队，本批不再碰 Ins，小红书任务照常继续
+        q.mark(task.id, STATUS.DEFERRED, { errorKind: "network", errorMsg: r.errorMsg });
+        const waitMin = cfg.igNetRetryMin ?? 10;
+        igNet.backoffUntil = Date.now() + waitMin * 60_000;
+        igNet.ok = false;
+        igNet.checkedAt = Date.now();
+        saveIgNetState(cfg, igNet);
+        allowIg = false;
+        log.warn("ig.network_failed", { id: task.id, msg: r.errorMsg, retryMin: waitMin });
+        notifyIgNet(`🌐 采集 Ins 时外网断开（${r.errorMsg}），已排队，约 ${waitMin} 分钟后重试。`);
+        continue;
       } else if (r.errorKind === "quota") {
         q.mark(task.id, STATUS.DEFERRED, { errorKind: "quota", errorMsg: r.errorMsg });
         log.warn("task.deferred", { id: task.id, msg: r.errorMsg });
@@ -249,15 +360,20 @@ async function runBatch() {
         failed++;
         q.mark(task.id, STATUS.FAILED, { errorKind: r.errorKind || "ui", errorMsg: r.errorMsg });
         log.warn("task.failed", { id: task.id, msg: r.errorMsg });
+        if (task.kind === "ig") {
+          await notify(`⚠️ Ins 采集失败：${task.title || task.url}\n${r.errorMsg || "未知原因"}`);
+        }
       } else {
         q.mark(task.id, STATUS.RETRY, { errorKind: "ui", errorMsg: r.errorMsg });
         log.warn("task.retry", { id: task.id, attempt: task.attempts + 1 });
       }
 
-      // 这一条收尾后立刻清空点点对话：对话框应该时刻是干净的
-      try {
-        await startNewChat(page, (e, x) => log.info(e, x), `clear-after#${task.id}`);
-      } catch {}
+      // 这一条收尾后立刻清空点点对话：对话框应该时刻是干净的（Ins 任务不涉及点点）
+      if (task.kind !== "ig") {
+        try {
+          await startNewChat(page, (e, x) => log.info(e, x), `clear-after#${task.id}`);
+        } catch {}
+      }
 
       if (isPaused(cfg.dataDir)) {
         log.info("batch.paused", { done: processed + failed, left: q.pendingCount() });
@@ -275,8 +391,10 @@ async function runBatch() {
     }
 
     const remaining = q.pendingCount();
-    log.info("batch.end", { processed, failed, remaining });
-    await notify(`📋 本批完成：成功 ${processed} 条，失败 ${failed} 条，剩余 ${remaining} 条。`);
+    log.info("batch.end", { processed, failed, remaining, allowIg });
+    if (processed + failed > 0) {
+      await notify(`📋 本批完成：成功 ${processed} 条，失败 ${failed} 条，剩余 ${remaining} 条。`);
+    }
   } catch (e) {
     log.error("batch.error", { msg: String(e?.message || e) });
   } finally {

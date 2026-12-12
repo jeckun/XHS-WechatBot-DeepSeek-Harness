@@ -19,6 +19,7 @@ export const DEFAULTS = {
   dataDir: join(ROOT, "data"),
   profileDir: join(ROOT, "profile"),
   outDir: join(ROOT, "out"),
+  igOutDir: join(ROOT, "ig-out"),
 
   // 消息来源（只读 DSH 插件写的调试日志，绝不写、不轮询 iLink）
   rawDebugPath: join(HOME, ".dsh", "clawbot", "raw-debug.jsonl"),
@@ -55,6 +56,20 @@ export const DEFAULTS = {
   loginPollSec: 10,      // 轮询登录态间隔
   qrRefreshSec: 90,      // 二维码刷新间隔（过期重截）
 
+  // Instagram 博主采集（采集用同一个浏览器，不需要单独登录）
+  igMaxVideos: 12,       // 每个博主最多看多少条内容（未登录主页只放出最近 12 条）
+  igWaitMs: 6000,        // 主页打开后等待渲染/内嵌 JSON
+  igFetchEngagement: true, // 逐条打开帖子页补点赞/评论（慢一些，画像更准）
+  igCheckUrl: "https://www.instagram.com/robots.txt", // 外网预检用的轻量地址
+  igNetTimeoutSec: 8,    // 外网预检超时
+  igNetRetryMin: 10,     // 外网不通时，多久后自动重试
+  igNotifyMin: 30,       // 外网不通提醒的最小间隔，避免刷屏
+
+  // 博主画像模型（OpenAI 兼容接口，默认 DeepSeek）
+  llmBaseUrl: "https://api.deepseek.com",
+  llmModel: "deepseek-chat",
+  llmApiKey: "",
+
   // 通知（只读 DSH 的 state.json，绝不轮询 iLink）
   dshHome: join(HOME, ".dsh"),
   notifyEnabled: true,
@@ -79,6 +94,13 @@ export function loadConfig(overrides = {}) {
   const env = {};
   if (process.env.XHS_DATA_DIR) env.dataDir = process.env.XHS_DATA_DIR;
   if (process.env.XHS_OUT_DIR) env.outDir = process.env.XHS_OUT_DIR;
+  if (process.env.XHS_IG_OUT_DIR) env.igOutDir = process.env.XHS_IG_OUT_DIR;
+  if (process.env.XHS_IG_MAX_VIDEOS) env.igMaxVideos = Number(process.env.XHS_IG_MAX_VIDEOS);
+  if (process.env.XHS_IG_ENGAGEMENT) env.igFetchEngagement = process.env.XHS_IG_ENGAGEMENT !== "0";
+  if (process.env.XHS_IG_NET_RETRY_MIN) env.igNetRetryMin = Number(process.env.XHS_IG_NET_RETRY_MIN);
+  if (process.env.XHS_LLM_BASE_URL) env.llmBaseUrl = process.env.XHS_LLM_BASE_URL;
+  if (process.env.XHS_LLM_MODEL) env.llmModel = process.env.XHS_LLM_MODEL;
+  if (process.env.XHS_LLM_API_KEY) env.llmApiKey = process.env.XHS_LLM_API_KEY;
   if (process.env.XHS_RAW_DEBUG) env.rawDebugPath = process.env.XHS_RAW_DEBUG;
   if (process.env.XHS_PROFILE_DIR) env.profileDir = process.env.XHS_PROFILE_DIR;
   if (process.env.XHS_FROM_START) env.fromStart = process.env.XHS_FROM_START === "1";

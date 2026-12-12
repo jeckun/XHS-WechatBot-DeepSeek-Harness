@@ -10,6 +10,10 @@ import { classify } from "./classify.mjs";
 import { setPaused, isPaused, pauseInfo } from "./gate.mjs";
 import { loadHttpToken } from "./http-auth.mjs";
 import { join } from "node:path";
+import { parseIgProfileUrl, igTaskKey, igProfileUrl, normalizeIgUsername } from "./ig/url.mjs";
+import { listIgItems, readIgMarkdown, findIgItem } from "./ig/catalog.mjs";
+import { reanalyzeIgProfile } from "./ig/task.mjs";
+import { checkIgNetwork } from "./ig/network.mjs";
 
 const cfg = loadConfig();
 const log = createLogger(join(cfg.dataDir, "logs"));
@@ -307,6 +311,84 @@ switch (cmd) {
     break;
   }
 
+  case "ig": {
+    // 手动入队一个 Ins 博主：链接或用户名都收
+    const raw = args.join(" ").trim();
+    const url = extractUrl(raw) || (/instagram\.com/i.test(raw) ? raw : null);
+    const user =
+      (url && parseIgProfileUrl(url)) ||
+      (raw && /^[A-Za-z0-9._]{1,40}$/.test(raw) ? normalizeIgUsername(raw) : null);
+    if (!user) {
+      console.log("用法: node src/cli.mjs ig <https://www.instagram.com/用户名/ | 用户名>");
+      process.exit(1);
+    }
+    const r = q.enqueue({
+      noteId: igTaskKey(user),
+      url: igProfileUrl(user),
+      rawText: raw,
+      kind: "ig",
+      title: `Ins @${user}`,
+      refresh: true,
+    });
+    log.info(r.duplicate ? "ig.enqueue_duplicate" : "ig.enqueue_ok", { id: r.id, user });
+    console.log(
+      `已入队 Ins 博主：@${user}（#${r.id}）${r.duplicate ? "，这条已在队列里，不会重复执行" : ""}`,
+    );
+    console.log("服务下一轮心跳会先检查外网（不通就排队），再采集 Bio 与最近视频并生成画像。");
+    break;
+  }
+
+  case "ig-list": {
+    const items = listIgItems(cfg);
+    if (!items.length) {
+      console.log("(Ins 清单为空)");
+      break;
+    }
+    for (const [i, it] of items.entries()) {
+      console.log(
+        `${i + 1}. ${it.name} (@${it.username}) · ${it.followers || "?"}粉 · ${it.style || "-"}`,
+      );
+      console.log(`   ${it.url}  ${it.collectedAt || ""}`);
+    }
+    console.log(`\n共 ${items.length} 位博主`);
+    break;
+  }
+
+  case "ig-show": {
+    const user = normalizeIgUsername(args[0] || "");
+    const md = user ? readIgMarkdown(cfg, user) : null;
+    if (!md) {
+      console.log("用法: node src/cli.mjs ig-show <用户名>（先用 ig-list 看已收录的）");
+      process.exit(1);
+    }
+    console.log(md);
+    break;
+  }
+
+  case "ig-analyze": {
+    // 用已保存的原始数据重跑画像（换模型/改提示词后不用重新采集）
+    const user = normalizeIgUsername(args[0] || "");
+    if (!user || !findIgItem(cfg, user)) {
+      console.log("用法: node src/cli.mjs ig-analyze <用户名>（先用 ig-list 看已收录的）");
+      process.exit(1);
+    }
+    if (!cfg.llmApiKey) {
+      // 没有 key 时跑下去只会把现有画像覆盖成规则版，直接拒绝
+      console.log("没有配置 XHS_LLM_API_KEY，未改动现有画像（可在 docker exec 的容器里跑，或先设置环境变量）。");
+      process.exit(1);
+    }
+    const saved = await reanalyzeIgProfile(cfg, user, (ev, x) => log.info(ev, x));
+    console.log(`已重新生成画像：@${user}（${saved.item.analysisBy}）`);
+    console.log(saved.item.style);
+    break;
+  }
+
+  case "ig-check": {
+    const r = await checkIgNetwork(cfg);
+    console.log(r.ok ? `外网可用（HTTP ${r.status}，${r.ms}ms）` : `外网不可用：${r.reason}（${r.ms}ms）`);
+    break;
+  }
+
   case "url": {
     // 打印带令牌的扫码页地址；令牌只输出到终端，不写日志
     const token = loadHttpToken(cfg.dataDir);
@@ -332,6 +414,11 @@ switch (cmd) {
   default:
     console.log(`用法:
   node src/cli.mjs enqueue <文本或URL>
+  node src/cli.mjs ig <Ins主页链接|用户名>
+  node src/cli.mjs ig-list
+  node src/cli.mjs ig-show <用户名>
+  node src/cli.mjs ig-analyze <用户名>
+  node src/cli.mjs ig-check
   node src/cli.mjs list
   node src/cli.mjs stats
   node src/cli.mjs next [newest|oldest]
